@@ -2,7 +2,7 @@
 
 <img src="docs/banner-es.svg" alt="OsintHunter" width="100%">
 
-[🇬🇧 English](README.md) · **🇪🇸 Español** · [🇯🇵 日本語](README.ja.md)
+[🇬🇧 English](README.md) · **🇪🇸 Español** · [🇯🇵 日本語](README.ja.md) · [🇹🇷 Türkçe](README.tr.md)
 
 <br>
 
@@ -25,8 +25,7 @@ y construye un **grafo de investigación** con puntuación de confianza, mapa, l
 [**Versiones**](https://github.com/berkkivircik/OSINTHunter/releases) ·
 [**🚀 Inicio rápido**](#-inicio-rápido) ·
 [**🧩 Módulos**](#-módulos) ·
-[**📸 Capturas**](#-capturas) ·
-[**🇬🇧 English**](README.md)
+[**📸 Capturas**](#-capturas)
 
 </div>
 
@@ -54,7 +53,15 @@ ${\color{#ff7a1a}\textsf{De\ un\ solo\ dato\ a\ un\ perfil\ completo,\ con\ prue
 | ⌨️ **Flujo rápido** | Paleta de comandos `Ctrl+K`, atajos con `?`, barra de progreso con cancelación en vivo y **Deshacer** al borrar. |
 | 🔒 **Todo local y endurecido** | Una sola `.exe`, base de datos SQLite a su lado. Claves API cifradas (Administrador de credenciales de Windows / DPAPI) y protección contra DNS rebinding y CSRF. |
 
-## 🆕 Novedades en v1.1
+## 🆕 Novedades en v1.2.0
+
+- Ya puedes elegir **Türkçe** para la interfaz, los informes y el análisis opcional con IA. Al cambiar de idioma se guardan la preferencia, las notas pendientes y los cambios en la disposición del grafo. Los nombres y las notas que introduces conservan su texto original.
+- La búsqueda de usuarios muestra el resultado de cada plataforma. El barrido contrasta las posibles coincidencias con un usuario inventado y las posibles ausencias con un perfil conocido. Si faltan pruebas o los resultados se contradicen, la verificación queda inconclusa.
+- Instagram puede confirmar el nombre exacto en el perfil público si su API devuelve un 404. El bloqueo de inicio de sesión de LinkedIn con HTTP 999 y la página de verificación de TikTok aparecen como **Acceso restringido**. En **Revisar a mano** puedes registrar lo que compruebes en el navegador.
+- Las 23 comprobaciones específicas de perfiles se ejecutan en grupos de hasta cinco consultas simultáneas. El barrido reintenta las conexiones que agotan el tiempo con menos consultas en paralelo. Se corrigieron redirecciones, indicadores de error y cuentas de referencia en WordPress, DeviantArt, Dribbble y servidores de Mastodon.
+- Las instrucciones de instalación y los enlaces a las versiones apuntan a este fork. El README también está disponible en turco. Las pruebas de regresión cubren las respuestas de los servicios, las reglas del catálogo, la configuración de idioma y las plantillas de traducción.
+
+### Cambios anteriores de la versión 1.1
 
 - **Seguridad y privacidad:** Validación de `Host` contra DNS rebinding, token CSRF por sesión, validación de `ai_base_url` y cifrado de claves API en el Administrador de credenciales de Windows (`keyring`) / DPAPI con migración automática.
 - **Control del escaneo:** Barra de progreso en tiempo real con tiempo estimado y botón **Cancelar** que conserva los hallazgos parciales.

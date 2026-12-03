@@ -2,7 +2,7 @@
 
 <img src="docs/banner.svg" alt="OsintHunter" width="100%">
 
-**🇬🇧 English** · [🇪🇸 Español](README.es.md) · [🇯🇵 日本語](README.ja.md)
+**🇬🇧 English** · [🇪🇸 Español](README.es.md) · [🇯🇵 日本語](README.ja.md) · [🇹🇷 Türkçe](README.tr.md)
 
 <br>
 
@@ -53,7 +53,15 @@ ${\color{#ff7a1a}\textsf{From\ a\ single\ clue\ to\ a\ full\ profile,\ with\ evi
 | ⌨️ **Fast workflow** | `Ctrl+K` command palette, `?` shortcuts, live progress bar with scan cancellation, and **Undo** on deletions. |
 | 🔒 **Fully local & hardened** | A single `.exe` with a SQLite database next to it. API keys are encrypted (Windows Credential Manager / DPAPI), with DNS-rebinding & CSRF protection. |
 
-## 🆕 What's new in v1.1
+## 🆕 What's new in v1.2.0
+
+- Choose **Türkçe** for the interface, reports and optional AI analysis. Switching languages saves the preference, pending notes and graph layout edits. User-entered names and notes keep their original wording.
+- Username searches now show an outcome for each platform. The site sweep checks apparent matches against a made-up username and checks apparent absences against a known profile. Missing or conflicting evidence leaves the check inconclusive.
+- Instagram can confirm an exact username from the public profile when its API returns 404. LinkedIn’s HTTP 999 sign-in wall and TikTok’s verification page appear as **Access restricted**. The manual checklist lets you record a profile you verify in your browser.
+- The 23 dedicated profile checks run up to five at a time. The site sweep retries connection timeouts with lower concurrency. Corrected redirects, error markers and reference accounts improve checks on WordPress, DeviantArt, Dribbble and Mastodon servers.
+- Installation instructions and release links now point to this fork. The README is also available in Turkish. Regression tests cover provider responses, catalog rules, language settings and translation templates.
+
+### Earlier changes in v1.1
 
 - **Security & privacy:** `Host` header validation against DNS rebinding, per-session CSRF token, `ai_base_url` validation, and encrypted API key storage via Windows Credential Manager (`keyring`) / DPAPI with automatic migration.
 - **Scan control:** Real-time progress bar with ETA and a **Cancel** button that preserves partial findings.
