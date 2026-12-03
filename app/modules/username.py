@@ -8,6 +8,7 @@ import time
 import unicodedata
 import xml.etree.ElementTree as ET
 from collections import Counter
+from urllib.parse import quote
 
 import httpx
 
@@ -34,7 +35,7 @@ PROFILE_URLS = {
     "Bluesky": "https://bsky.app/profile/{}",
     "Hacker News": "https://news.ycombinator.com/user?id={}",
     "Mastodon": "{}",
-    "Threads": "https://www.threads.net/@{}",
+    "Threads": "https://www.threads.com/@{}",
 }
 
 
@@ -427,13 +428,20 @@ async def p_reddit(ctx, u):
 
 
 async def p_youtube(ctx, u):
-    if not re.match(r"^[A-Za-z0-9_.\-]{3,30}$", u):
+    separators = "_.-·"
+    # YouTube applies different length limits by script. Combining marks are part
+    # of letters in several supported languages, so let YouTube resolve the handle.
+    if (not u or not u[0].isalnum() or u[-1] in separators
+            or any(not (ch.isalnum() or ch in separators or unicodedata.category(ch).startswith("M")) for ch in u)):
         return "invalid"
-    r = await ctx.http.get(f"https://www.youtube.com/@{u}", headers={"Cookie": "CONSENT=YES+1; SOCS=CAI"})
+    r = await ctx.http.get(f"https://www.youtube.com/@{quote(u, safe='')}",
+                           headers={"Cookie": "CONSENT=YES+1; SOCS=CAI"})
     _require_profile_response(r)
     marker = '"channelMetadataRenderer":'
     i = r.text.find(marker)
-    if r.status_code == 404 and r.url.host == "www.youtube.com" and r.url.path.lower() == f"/@{u.lower()}":
+    if r.url.scheme != "https" or r.url.host not in ("www.youtube.com", "youtube.com") or r.url.port is not None:
+        return None
+    if r.status_code == 404 and not r.url.query and r.url.path.casefold() == f"/@{u.casefold()}":
         return "missing"
     if r.status_code != 200 or i < 0:
         return None
@@ -441,12 +449,24 @@ async def p_youtube(ctx, u):
         meta, _ = json.JSONDecoder().raw_decode(r.text, i + len(marker))
     except ValueError:
         return None
+    if not isinstance(meta, dict):
+        return None
+    vanity = httpx.URL(meta.get("vanityChannelUrl") or r.url)
+    if (vanity.scheme not in ("http", "https") or vanity.host not in ("www.youtube.com", "youtube.com")
+            or vanity.port is not None
+            or vanity.userinfo or vanity.query or vanity.fragment or not vanity.path.startswith("/@")):
+        return None
+    handle = vanity.path[2:]
+    if vanity.raw_path.endswith(b"/"):
+        handle = handle.removesuffix("/")
+    if handle.casefold() != u.casefold():
+        return None
     subs = re.search(r'"content":"([^"]{1,30}(?:suscriptores|subscribers))"', r.text)
     thumbs = (meta.get("avatar") or {}).get("thumbnails") or []
     return {
         "platform": "YouTube",
-        "user": (meta.get("vanityChannelUrl") or str(r.url)).rstrip("/").rsplit("/@", 1)[-1],
-        "url": meta.get("vanityChannelUrl") or str(r.url),
+        "user": handle,
+        "url": str(vanity.copy_with(scheme="https")),
         "attrs": {
             "Nombre": meta.get("title"),
             "Bio": meta.get("description"),
@@ -500,7 +520,7 @@ class _ProfileMeta(HTMLParser):
         if tag == "meta":
             fields = dict(attrs)
             key = fields.get("property")
-            if key in ("og:title", "og:description", "og:image", "profile:username") and fields.get("content"):
+            if key in ("og:title", "og:description", "og:image", "og:type", "og:url", "profile:username") and fields.get("content"):
                 self.values[key] = fields["content"]
 
     def matches(self, username):
@@ -1050,7 +1070,6 @@ CHALLENGE_TITLE = re.compile(
 # Correcciones a reglas remotas que sólo se aplican si el catálogo incluye el sitio.
 SITE_RULE_UPDATES = {
     "WordPress": {"errorUrl": "https://wordpress.com/typo/?subdomain={}"},
-    "DeviantArt": {"errorType": "status_code"},  # El texto de error también se incluye en el JS de perfiles reales.
     "Dribbble": {"username_claimed": "dribbble"},
     "Bitwarden Forum": {"username_claimed": "system"},
 }
@@ -1097,6 +1116,36 @@ def _as_list(x):
     return x if isinstance(x, list) else [x]
 
 
+def _catalog_json_result(response, site, username, types):
+    if site.get("jsonUsername") and response.status_code in (404, 410):
+        return "missing"
+    try:
+        data = response.json()
+    except ValueError:
+        return "ambiguous"
+    if not isinstance(data, dict):
+        return "ambiguous"
+    if "pinterest_oembed" in types:
+        profile = site["url"].replace("{}", username)
+        if response.status_code == 400 and data.get("error") == f"Url was not found: {profile}":
+            return "missing"
+        author = data.get("author_url")
+        if (response.status_code == 200 and data.get("provider_name") == "Pinterest" and isinstance(author, str)
+                and author.rstrip("/").casefold() == profile.rstrip("/").casefold()):
+            return "found"
+    elif response.status_code == 200:
+        if "younow_broadcast" in types:
+            if data.get("errorCode") == 102 and data.get("errorMsg") == "No users found":
+                return "missing"
+            if data.get("errorCode") in (0, 206) and type(data.get("userId")) is int and data["userId"] > 0:
+                return "found"
+        else:
+            handle = data.get(site["jsonUsername"])
+            if isinstance(handle, str) and handle.casefold() == username.casefold():
+                return "found"
+    return "ambiguous"
+
+
 async def check_site(http: httpx.AsyncClient, site: dict, username: str, timeout: float) -> str:
     rx = site.get("regexCheck")
     if rx:
@@ -1137,6 +1186,8 @@ async def check_site(http: httpx.AsyncClient, site: dict, username: str, timeout
         auth_paths = {"login", "signin", "authwall", "checkpoint"}
         if auth_paths.intersection(destination.path.lower().split("/")):
             return "blocked"
+    if site.get("jsonUsername") or "pinterest_oembed" in types or "younow_broadcast" in types:
+        return _catalog_json_result(r, site, username, types)
     if status in (404, 410) or status in _as_list(site.get("errorCode")):
         return "missing"
     if status in (202, 204, 205):
@@ -1157,6 +1208,22 @@ async def check_site(http: httpx.AsyncClient, site: dict, username: str, timeout
     if r.is_redirect and "response_url" in types and site.get("errorUrl"):
         if str(destination).rstrip("/") == site["errorUrl"].replace("{}", username).rstrip("/"):
             return "missing"
+    if site.get("profileType") or site.get("profileTitleContains") or site.get("profileUrlRegex"):
+        if status != 200:
+            return "ambiguous"
+        expected = httpx.URL(site["url"].replace("{}", username))
+        tags = _ProfileMeta()
+        tags.feed(text)
+        if expected.host != r.url.host:
+            return "ambiguous"
+        if expected.path.rstrip("/").casefold() != r.url.path.rstrip("/").casefold() and not tags.matches(username):
+            return "ambiguous"
+        if site.get("profileType") and tags.values.get("og:type") != site["profileType"]:
+            return "ambiguous"
+        if site.get("profileTitleContains") and site["profileTitleContains"] not in tags.values.get("og:title", ""):
+            return "ambiguous"
+        if site.get("profileUrlRegex") and not re.fullmatch(site["profileUrlRegex"], tags.values.get("og:url", "")):
+            return "ambiguous"
     if 200 <= status < 300 and types:
         return "found"
     return "error"
@@ -1179,6 +1246,8 @@ def sweep_targets(sites: dict) -> dict:
     return {
         name: s for name, s in sites.items()
         if (nsfw or not s.get("isNSFW")) and name.lower() not in COVERED_BY_PROFILES
+        # Sherlock incluye espacios de trabajo, grupos, disponibilidad de nombres y servicios cerrados.
+        and name.casefold() not in {"slack", "discord", "periscope", "kik", "steam community (group)"}
     }
 
 
@@ -1323,7 +1392,7 @@ class RetryBlocked(Module):
                 outcomes.update(first["outcomes"])
                 await asyncio.sleep(5)
             retry = {n: s for n, s in every.items() if n in pending and not s.get("manualOnly")}
-            left = {n: url for n, url in pending.items() if n in every and every[n].get("manualOnly")}
+            left = {n: every[n]["url"].replace("{}", u) for n in pending if n in every and every[n].get("manualOnly")}
             if retry:
                 stats = await sweep_sites(ctx, retry, u, 6, 25, pause=0.3)
                 left.update(stats["pending"])

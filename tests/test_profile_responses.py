@@ -1,4 +1,5 @@
 import asyncio
+import json
 import unittest
 from unittest.mock import Mock, patch
 from types import SimpleNamespace
@@ -18,15 +19,17 @@ def payload(status, data):
 
 
 class ProfileResponseTests(unittest.IsolatedAsyncioTestCase):
-    async def classify(self, platform, *responses):
+    async def classify(self, platform, *responses, username="example", expected_path=None):
         replies = iter(responses)
 
         def reply(request):
+            if expected_path is not None:
+                self.assertEqual(request.url.raw_path, expected_path)
             return next(replies)
 
         async with httpx.AsyncClient(transport=httpx.MockTransport(reply), follow_redirects=True) as client:
-            ctx = Context(SimpleNamespace(http=client), SimpleNamespace(case_id=0), {"value": "example"}, None)
-            state, _ = await _check_profile(ctx, platform, "example")
+            ctx = Context(SimpleNamespace(http=client), SimpleNamespace(case_id=0), {"value": username}, None)
+            state, _ = await _check_profile(ctx, platform, username)
             return state
 
     async def test_provider_specific_negative_responses(self):
@@ -79,6 +82,40 @@ class ProfileResponseTests(unittest.IsolatedAsyncioTestCase):
         fx = payload(404, {"code": 404, "message": "User not found"})
         page = body(404, "<title>Perfil de usuario no encontrado: X | Error 404</title>")
         self.assertEqual(await self.classify("X/Twitter", fx, page), "missing")
+
+    async def test_youtube_decodes_vanity_handles_in_supported_scripts(self):
+        cases = (
+            ("猫", b"/@%E7%8C%AB", "http://www.youtube.com/@%E7%8C%AB/"),
+            ("한", b"/@%ED%95%9C", "https://www.youtube.com/@한"),
+            ("CAFÉ·Canal", b"/@CAF%C3%89%C2%B7Canal", "https://www.youtube.com/@caf%C3%A9%C2%B7canal"),
+            ("শ্রী", b"/@%E0%A6%B6%E0%A7%8D%E0%A6%B0%E0%A7%80", "https://www.youtube.com/@শ্রী"),
+        )
+        for username, expected_path, vanity_url in cases:
+            with self.subTest(username=username):
+                meta = {"vanityChannelUrl": vanity_url}
+                page = body(200, '"channelMetadataRenderer":' + json.dumps(meta))
+                self.assertEqual(await self.classify("YouTube", page, username=username, expected_path=expected_path),
+                                 "found")
+
+    async def test_youtube_rejects_unsafe_path_inputs_before_requesting(self):
+        for username in ("", "/猫", "name\\other", "name?query", "name#fragment", "%E7%8C%AB",
+                         "..", "-name", "name·", "＠猫", "a😀", "name\n", "hello world"):
+            with self.subTest(username=username):
+                self.assertEqual(await self.classify("YouTube", username=username), "invalid")
+
+    async def test_youtube_unicode_negative_requires_the_exact_profile(self):
+        self.assertEqual(await self.classify("YouTube", body(404, "Not found"), username="猫",
+                                             expected_path=b"/@%E7%8C%AB"),
+                         "missing")
+        redirect = httpx.Response(302, headers={"Location": "/error"})
+        self.assertEqual(await self.classify("YouTube", redirect, body(404, "Not found"), username="猫"), "ambiguous")
+        for vanity_url in ("https://www.youtube.com/@犬", "https://example.org/@猫",
+                           "https://www.youtube.com/watch/@猫", "https://www.youtube.com/@%25E7%258C%25AB",
+                           "https://www.youtube.com/@%E7%8C%AB%2F", "https://www.youtube.com/@猫?next=/other",
+                           "https://www.youtube.com:8443/@猫"):
+            with self.subTest(vanity_url=vanity_url):
+                page = body(200, '"channelMetadataRenderer":' + json.dumps({"vanityChannelUrl": vanity_url}))
+                self.assertEqual(await self.classify("YouTube", page, username="猫"), "ambiguous")
 
     async def test_provider_http_failures_preserve_their_cause(self):
         for platform in PROFILE_CHECKS:

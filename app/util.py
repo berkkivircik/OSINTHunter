@@ -23,7 +23,7 @@ SOCIAL_PATTERNS: list[tuple[str, re.Pattern]] = [
     ("Twitch", re.compile(r"^https?://(?:www\.)?twitch\.tv/([A-Za-z0-9_]{3,25})/?$", re.I)),
     ("Reddit", re.compile(r"^https?://(?:www\.|old\.)?reddit\.com/(?:u|user)/([A-Za-z0-9_\-]{3,20})/?$", re.I)),
     ("Bluesky", re.compile(r"^https?://bsky\.app/profile/([A-Za-z0-9.\-]{3,100})/?$", re.I)),
-    ("Threads", re.compile(r"^https?://(?:www\.)?threads\.net/@([A-Za-z0-9_.]{1,30})/?$", re.I)),
+    ("Threads", re.compile(r"^https?://(?:www\.)?threads\.(?:com|net)/@([A-Za-z0-9_.]{1,30})/?$", re.I)),
 ]
 
 
