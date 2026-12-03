@@ -8,7 +8,9 @@ import time
 import unicodedata
 import xml.etree.ElementTree as ET
 from collections import Counter
+from email.utils import parsedate_to_datetime
 from urllib.parse import quote
+from weakref import WeakKeyDictionary
 
 import httpx
 
@@ -333,21 +335,17 @@ async def p_telegram(ctx, u):
     }
 
 
-async def p_twitter(ctx, u):
-    if not re.match(r"^[A-Za-z0-9_]{1,15}$", u):
-        return "invalid"
-    st, d = await _profile_json(ctx, f"https://api.fxtwitter.com/{u}")
+async def _twitter_details(ctx, u):
+    r = await _profile_detail_request(ctx.http, f"https://api.fxtwitter.com/{u}")
+    st = r.status_code
+    try:
+        d = r.json()
+    except ValueError:
+        return None
     if st == 404 and isinstance(d, dict) and d.get("message") == "User not found":
-        page = await ctx.http.get(f"https://x.com/{u}")
-        _require_profile_response(page)
-        missing_titles = ("<title>User Profile Not Found - X | 404 Error</title>",
-                          "<title>Perfil de usuario no encontrado: X | Error 404</title>")
-        if (page.status_code == 404 and page.url.host == "x.com"
-                and page.url.path.strip("/").casefold() == u.casefold()
-                and any(title in page.text for title in missing_titles)):
-            return "missing"
+        return "missing"
     user = (d or {}).get("user") if isinstance(d, dict) else None
-    if st != 200 or not user:
+    if st != 200 or not isinstance(user, dict) or str(user.get("screen_name")).casefold() != u.casefold():
         return None
     joined = None
     try:
@@ -359,7 +357,7 @@ async def p_twitter(ctx, u):
     return {
         "platform": "X/Twitter",
         "user": user.get("screen_name"),
-        "url": user.get("url") or f"https://x.com/{u}",
+        "url": f"https://x.com/{user['screen_name']}",
         "attrs": {
             "Nombre": user.get("name"),
             "Bio": user.get("description"),
@@ -534,19 +532,88 @@ class _ProfileMeta(HTMLParser):
 IG_COUNTS = re.compile(r"^([\d.,]+[KMB]?) Followers, ([\d.,]+[KMB]?) Following, ([\d.,]+[KMB]?) Posts")
 
 
+_DETAIL_RETRY_AT = WeakKeyDictionary()
+
+
+async def _profile_detail_request(http, url, **kwargs):
+    host = httpx.URL(url).host
+    limits = _DETAIL_RETRY_AT.setdefault(http, {})
+    if time.monotonic() < limits.get(host, 0):
+        raise AccessRestricted(host)
+    response = await http.get(url, **kwargs)
+    if response.status_code == 429:
+        retry = response.headers.get("Retry-After", "")
+        try:
+            if retry.isascii() and retry.isdigit():
+                seconds = float(retry)
+            else:
+                seconds = parsedate_to_datetime(retry).timestamp() - time.time()
+        except (ValueError, TypeError, OverflowError, OSError):
+            seconds = 60
+        limits[host] = time.monotonic() + max(1, seconds)
+    _require_profile_response(response)
+    return response
+
+
+async def _twitter_preview(ctx, u):
+    url = f"https://x.com/{u}"
+    page = await ctx.http.get(url)
+    _require_profile_response(page)
+    if page.url.host != "x.com" or page.url.path.strip("/").casefold() != u.casefold():
+        return None
+    if page.status_code == 404:
+        missing_titles = ("<title>User Profile Not Found - X | 404 Error</title>",
+                          "<title>Perfil de usuario no encontrado: X | Error 404</title>")
+        return "missing" if any(title in page.text for title in missing_titles) else None
+    tags = _ProfileMeta()
+    tags.feed(page.text)
+    if page.status_code == 200 and tags.values.get("og:type") == "profile" and tags.matches(u):
+        return {"platform": "X/Twitter", "user": u, "url": url, "attrs": {}}
+    return None
+
+
+async def _with_public_preview(ctx, u, details, preview):
+    # The enrichment service and the public profile provide independent evidence.
+    failure = None
+    try:
+        result = await details(ctx, u)
+    except (AccessRestricted, httpx.HTTPError) as exc:
+        failure = exc
+        result = None
+    if isinstance(result, dict):
+        return result
+    try:
+        public = await preview(ctx, u)
+    except httpx.HTTPError:
+        if isinstance(failure, AccessRestricted):
+            raise failure
+        raise
+    if isinstance(public, dict):
+        return public
+    if failure:
+        raise failure
+    return "missing" if result == public == "missing" else None
+
+
+async def p_twitter(ctx, u):
+    if not re.fullmatch(r"[A-Za-z0-9_]{1,15}", u):
+        return "invalid"
+    return await _with_public_preview(ctx, u, _twitter_details, _twitter_preview)
+
+
 async def _instagram_preview(ctx, u):
     r = await ctx.http.get(f"https://www.instagram.com/{u}/", headers={"User-Agent": "OsintHunter/1.1"})
     _require_profile_response(r)
     if r.url.host not in ("www.instagram.com", "instagram.com") or r.url.path.strip("/").casefold() != u.casefold():
-        raise Blocked("Instagram")
+        return None
     if r.status_code != 200:
-        raise Blocked("Instagram")
+        return None
     tags = _ProfileMeta()
     tags.feed(r.text)
     meta = tags.values
     match = re.search(r"(?:^|\()@([A-Za-z0-9_.]+)(?:\)|\s|$)", meta.get("og:title", ""))
     if not tags.matches(u):
-        raise Blocked("Instagram")
+        return None
     user = u
     name = meta["og:title"][:match.start()].strip() if match else None
     counts = IG_COUNTS.match(meta.get("og:description", ""))
@@ -582,12 +649,15 @@ async def _paced(platform: str, gap: float) -> None:
 
 
 async def p_instagram(ctx, u):
-    if not re.match(r"^[A-Za-z0-9_.]{1,30}$", u):
+    if not re.fullmatch(r"[A-Za-z0-9_.]{1,30}", u) or u in (".", ".."):
         return "invalid"
     await _paced("Instagram", 1.5)
-    r = await ctx.http.get(f"https://i.instagram.com/api/v1/users/web_profile_info/?username={u}",
-                           headers={"x-ig-app-id": "936619743392459"})
-    _require_profile_response(r)
+    return await _with_public_preview(ctx, u, _instagram_details, _instagram_preview)
+
+
+async def _instagram_details(ctx, u):
+    r = await _profile_detail_request(ctx.http, f"https://i.instagram.com/api/v1/users/web_profile_info/?username={u}",
+                                      headers={"x-ig-app-id": "936619743392459"})
     try:
         payload = r.json() if r.status_code == 200 else None
     except ValueError:
@@ -595,7 +665,7 @@ async def p_instagram(ctx, u):
     data = payload.get("data") if isinstance(payload, dict) else None
     user = data.get("user") if isinstance(data, dict) else None
     if not isinstance(user, dict) or str(user.get("username", "")).casefold() != u.casefold():
-        return await _instagram_preview(ctx, u)
+        return None
     links = [l.get("url") for l in user.get("bio_links") or [] if l.get("url")] + [user.get("external_url")]
     return {
         "platform": "Instagram",
@@ -1024,17 +1094,28 @@ class UsernameProfiles(Module):
     name = "username_profiles"
     title = "Perfiles con datos"
     description = "Busca el usuario en plataformas con API pública y extrae nombre, bio, ubicación, emails de commits y cuentas enlazadas."
-    inputs = ("username",)
+    inputs = ("username", "url")
     optional_keys = ("github",)
     sources = tuple(PROFILE_CHECKS)
     timeout = 180
 
+    def applies(self, entity):
+        if entity["type"] == "url":
+            target = social_from_url(entity["value"])
+            return bool(target and target[0] in ("Instagram", "X/Twitter"))
+        return entity["type"] == "username"
+
     async def run(self, ctx):
         u = ctx.value
-        results = await _check_profiles(ctx, PROFILE_CHECKS, u)
+        platforms = PROFILE_CHECKS
+        target = social_from_url(u) if ctx.entity["type"] == "url" else None
+        if target:
+            platform, u = target
+            platforms = (platform,)
+        results = await _check_profiles(ctx, platforms, u)
         found, blocked = [], []
         outcomes = {}
-        for platform, result in zip(PROFILE_CHECKS, results):
+        for platform, result in zip(platforms, results):
             state, profile = result if isinstance(result, tuple) else ("error", None)
             outcomes[platform] = state
             if profile:
@@ -1042,8 +1123,8 @@ class UsernameProfiles(Module):
                 found.append(platform)
             elif state in ("error", "ambiguous", "blocked") and platform in MANUAL_PROFILE_PLATFORMS:
                 blocked.append(platform)
-        ctx.enrich({"_bloq_perfiles": blocked, "_estado_perfiles": outcomes, "_version_perfiles": 2}, replace=True)
-        msg = f"Encontrado en {len(found)} de {len(PROFILE_CHECKS)}: {', '.join(found)}" if found else "Sin perfiles"
+        ctx.enrich({"_bloq_perfiles": [] if target else blocked, "_estado_perfiles": outcomes, "_version_perfiles": 2}, replace=True)
+        msg = f"Encontrado en {len(found)} de {len(platforms)}: {', '.join(found)}" if found else "Sin perfiles"
         if blocked:
             msg += f" · no se pudo comprobar: {', '.join(blocked)}"
         ctx.message = msg

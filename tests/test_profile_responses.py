@@ -83,6 +83,43 @@ class ProfileResponseTests(unittest.IsolatedAsyncioTestCase):
         page = body(404, "<title>Perfil de usuario no encontrado: X | Error 404</title>")
         self.assertEqual(await self.classify("X/Twitter", fx, page), "missing")
 
+    async def test_public_identity_survives_enrichment_failure(self):
+        for platform in ("X/Twitter", "Instagram"):
+            for title, expected in (("Example (@example)", "found"), ("Other (@other)", "blocked"),
+                                    ("Sign in", "blocked")):
+                with self.subTest(platform=platform, title=title):
+                    page = body(200, f'<meta property="og:type" content="profile"><meta property="og:title" content="{title}">')
+                    result = await self.classify(platform, payload(429, {}), page)
+                    self.assertEqual(result, expected)
+        self.assertEqual(await self.classify("X/Twitter", payload(403, {}), body(200, '<title>@example</title>')), "blocked")
+
+    async def test_rate_limited_enrichment_waits_before_next_request(self):
+        hosts = []
+        def reply(request):
+            hosts.append(request.url.host)
+            if request.url.host == "api.fxtwitter.com":
+                return httpx.Response(429, headers={"Retry-After": "120"})
+            return body(200, '<meta property="og:type" content="profile"><meta property="profile:username" content="example">')
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as client:
+            ctx = SimpleNamespace(http=client)
+            for _ in range(2):
+                self.assertEqual((await _check_profile(ctx, "X/Twitter", "example"))[0], "found")
+        self.assertEqual(hosts, ["api.fxtwitter.com", "x.com", "x.com"])
+
+    async def test_profile_url_checks_only_its_own_platform(self):
+        module = UsernameProfiles()
+        for url, site in (("https://www.instagram.com/example.name/", "Instagram"), ("https://x.com/example", "X/Twitter")):
+            entity = {"type": "url", "value": url}
+            self.assertTrue(module.applies(entity))
+            ctx = SimpleNamespace(entity=entity, value=url, enrich=Mock())
+            with patch("app.modules.username._check_profile", return_value=("ambiguous", None)) as check:
+                await module.run(ctx)
+            check.assert_awaited_once_with(ctx, site, url.rstrip("/").rsplit("/", 1)[1])
+            self.assertEqual(ctx.enrich.call_args.args[0]["_estado_perfiles"], {site: "ambiguous"})
+        for url in ("https://x.com/example/status/123", "https://x.com.example.org/example", "https://www.instagram.com/p/123/"):
+            self.assertFalse(module.applies({"type": "url", "value": url}))
+
     async def test_youtube_decodes_vanity_handles_in_supported_scripts(self):
         cases = (
             ("猫", b"/@%E7%8C%AB", "http://www.youtube.com/@%E7%8C%AB/"),
@@ -121,7 +158,10 @@ class ProfileResponseTests(unittest.IsolatedAsyncioTestCase):
         for platform in PROFILE_CHECKS:
             for status, expected in ((403, "blocked"), (503, "error")):
                 with self.subTest(platform=platform, status=status):
-                    self.assertEqual(await self.classify(platform, payload(status, {"error": "Not found"})), expected)
+                    replies = [payload(status, {"error": "Not found"})]
+                    if platform in ("X/Twitter", "Instagram"):
+                        replies.append(body(status, "Service unavailable"))
+                    self.assertEqual(await self.classify(platform, *replies), expected)
 
     async def test_profile_module_bounds_parallel_connections(self):
         active = peak = 0
@@ -134,7 +174,7 @@ class ProfileResponseTests(unittest.IsolatedAsyncioTestCase):
             active -= 1
             return "missing", None
 
-        ctx = SimpleNamespace(value="example", enrich=Mock())
+        ctx = SimpleNamespace(entity={"type": "username"}, value="example", enrich=Mock())
         with patch("app.modules.username._check_profile", observe):
             await UsernameProfiles().run(ctx)
         self.assertGreater(peak, 1)

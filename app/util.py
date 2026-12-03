@@ -12,8 +12,8 @@ URL_RE = re.compile(r"https?://[^\s\"'<>()\[\]{}]+", re.I)
 _IGNORED_EMAIL_SUFFIX = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".css", ".js")
 
 SOCIAL_PATTERNS: list[tuple[str, re.Pattern]] = [
-    ("X/Twitter", re.compile(r"^https?://(?:www\.|mobile\.)?(?:twitter|x)\.com/(?!share|intent|home|search|hashtag|i/|privacy|tos)([A-Za-z0-9_]{1,15})/?$", re.I)),
-    ("Instagram", re.compile(r"^https?://(?:www\.)?instagram\.com/(?!p/|reel/|explore/|accounts/)([A-Za-z0-9_.]{1,30})/?$", re.I)),
+    ("X/Twitter", re.compile(r"^https?://(?:www\.|mobile\.)?(?:twitter|x)\.com/(?!(?:share|intent|home|search|hashtag|i|privacy|tos|login|settings|explore|messages|notifications|compose)/?$)([A-Za-z0-9_]{1,15})/?$", re.I)),
+    ("Instagram", re.compile(r"^https?://(?:www\.)?instagram\.com/(?!(?:p|reel|reels|explore|accounts|direct|stories|\.{1,2})/?$)([A-Za-z0-9_.]{1,30})/?$", re.I)),
     ("Facebook", re.compile(r"^https?://(?:www\.|m\.|es-la\.)?facebook\.com/(?!sharer|share|dialog|plugins|tr\b|groups/|events/|pages/)([A-Za-z0-9.\-]{2,50})/?$", re.I)),
     ("LinkedIn", re.compile(r"^https?://(?:[a-z]{2,3}\.)?linkedin\.com/(?:in|company)/([A-Za-z0-9\-_%]{2,100})/?$", re.I)),
     ("GitHub", re.compile(r"^https?://(?:www\.)?github\.com/(?!sponsors|orgs|features|about|login|topics|marketplace)([A-Za-z0-9\-]{1,39})/?$", re.I)),

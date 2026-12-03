@@ -900,7 +900,8 @@ function renderDetails() {
   const myGroup = S.layout.groups.find((g) => g.members?.includes(ent.id));
   const deepMods = Object.values(S.modules).filter((m) => m.deep && m.inputs.includes(ent.type));
   const manual = ent.type === "username" ? manualChecks(ent) : [];
-  const coverageBox = ent.type === "username" ? usernameCoverage({...a._estado_barrido, ...a._estado_perfiles, ...a._estados_manuales}) : "";
+  const coverageBox = (ent.type === "username" || (ent.type === "url" && a._estado_perfiles))
+    ? usernameCoverage({...a._estado_barrido, ...a._estado_perfiles, ...a._estados_manuales}) : "";
   const nUsers = [...S.entities.values()].filter((e) => e.type === "username").length;
   const deepBox = deepMods.length ? `<div class="section deep-box"><h4>¿No encontraste mucho? Buscar a fondo</h4>
       ${deepMods.map((m) => {
