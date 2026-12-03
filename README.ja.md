@@ -6,8 +6,7 @@
 
 <br>
 
-[![Release](https://img.shields.io/github/v/release/letox4/OsintHunter?style=for-the-badge&color=ff7a1a&labelColor=0d0a07&logo=github)](https://github.com/letox4/OsintHunter/releases/latest)
-[![Downloads](https://img.shields.io/github/downloads/letox4/OsintHunter/total?style=for-the-badge&color=ff7a1a&labelColor=0d0a07&logo=windows)](https://github.com/letox4/OsintHunter/releases)
+[![リリース](https://img.shields.io/badge/GitHub-Releases-ff7a1a?style=for-the-badge&labelColor=0d0a07&logo=github)](https://github.com/berkkivircik/OSINTHunter/releases)
 [![Python](https://img.shields.io/badge/Python-3.11+-ff7a1a?style=for-the-badge&labelColor=0d0a07&logo=python&logoColor=ffb066)](https://www.python.org/)
 [![FastAPI](https://img.shields.io/badge/FastAPI-backend-ff7a1a?style=for-the-badge&labelColor=0d0a07&logo=fastapi&logoColor=ffb066)](https://fastapi.tiangolo.com/)
 [![License](https://img.shields.io/badge/license-MIT-ff7a1a?style=for-the-badge&labelColor=0d0a07)](LICENSE)
@@ -15,7 +14,7 @@
 [![Modules](https://img.shields.io/badge/modules-49-ffb066?style=flat-square&labelColor=1c1209)](#-モジュール)
 [![Sites](https://img.shields.io/badge/username_sites-400+-ffb066?style=flat-square&labelColor=1c1209)](#-モジュール)
 [![No keys](https://img.shields.io/badge/works_without_API_keys-yes-ffb066?style=flat-square&labelColor=1c1209)](#-オプションの-api-キー)
-[![Languages](https://img.shields.io/badge/UI-EN%20%7C%20ES-ffb066?style=flat-square&labelColor=1c1209)](#)
+[![Languages](https://img.shields.io/badge/UI-EN%20%7C%20ES%20%7C%20TR-ffb066?style=flat-square&labelColor=1c1209)](#)
 [![Local](https://img.shields.io/badge/100%25-local-ffb066?style=flat-square&labelColor=1c1209)](#-プライバシー)
 
 ### ${\color{#ff7a1a}\textsf{探す。つなぐ。確かめる。}}$
@@ -23,7 +22,7 @@
 ユーザー名、メールアドレス、電話番号、氏名、ドメイン、IP、またはチリの RUT から調査を始める、**デスクトップ版の OSINT プラットフォーム**です。<br>
 信頼度スコア、地図、タイムライン、レポートを備えた**調査グラフ**を作り上げます。
 
-[**⬇️ オリジナル版の .exe をダウンロード**](https://github.com/letox4/OsintHunter/releases/latest) ·
+[**リリース**](https://github.com/berkkivircik/OSINTHunter/releases) ·
 [**🚀 クイックスタート**](#-クイックスタート) ·
 [**🧩 モジュール**](#-モジュール) ·
 [**📸 スクリーンショット**](#-スクリーンショット)
@@ -46,7 +45,7 @@ ${\color{#ff7a1a}\textsf{たった一つの手がかりから完全なプロフ�
 | 🕸️ **ライブグラフ** | 発見したものはすべてノードになり、関係は自動で描かれます。種類、プラットフォーム、**エイリアスファミリー**ごとにバブルへまとめられます。 |
 | 🎯 **信頼度スコア** | すべてのアカウントに、名前、写真、場所、相互リンクから 0〜100 のスコアを付けます。本人と**同姓同名の別人**を見分けられます。 |
 | 🧬 **エイリアスファミリー** | `nyxaluna`、`nyxa.lun4`、`xnyxax` が共通の語根（リート表記、繰り返しの文字、接頭辞）を持つことを検出し、足りないバリエーションも試します。 |
-| 🔁 **スマートな再試行** | Instagram、TikTok、WAF にレート制限されたときは、間隔を空けて再試行し、手作業で確認するためのチェックリストを残します。 |
+| 🔁 **ユーザー名の確認** | 接続がタイムアウトすると再試行します。LinkedIn でログインを求められた場合、英語表示では **Access restricted** と表示されます。ブラウザでプロフィールを確認したら、**Check by hand** で結果を記録できます。 |
 | 🇨🇱 **チリの情報源** | RUT、ナンバープレート、NIC Chile、InfoProbidad、RUT による企業、大学の論文。 |
 | 🗺️ **地図とタイムライン** | 場所をジオコーディングし、アカウントの作成、コミット、情報漏えい、アーカイブを時系列に並べます。 |
 | 📄 **レポート** | ケースを HTML/PDF に書き出し、そのまま提出できます。 |
@@ -84,18 +83,9 @@ ${\color{#ff7a1a}\textsf{たった一つの手がかりから完全なプロフ�
 
 ## 🚀 クイックスタート
 
-トルコ語の画面と更新されたユーザー名チェックを使うには、Python 3.11 以降でこのフォークをソースからインストールしてください。
+### ソースからインストール
 
-### 方法 1 · 実行ファイル（Windows）
-
-1. [Releases](https://github.com/letox4/OsintHunter/releases/latest) から **`OsintHunter.exe`** をダウンロードします。
-2. 任意のフォルダーに置いて実行します。ブラウザが `http://127.0.0.1:8787` で開きます。
-3. 上部のバーで **English** をクリックし、ケースを作成して、ユーザー名 / メールアドレス / 電話番号 / 氏名を入力し、**Investigate** を押します。
-
-> [!NOTE]
-> データは `.exe` の隣の `data` フォルダーに保存されます。実行ファイルに署名がないため、Windows SmartScreen が警告を表示することがあります。*More info → Run anyway* を選んでください。
-
-### 方法 2 · ソースから
+Python 3.11 以降を使用してください。起動すると `http://127.0.0.1:8787` が開きます。画面上部で English、Español、Türkçe から表示言語を選べます。
 
 ```bash
 git clone https://github.com/berkkivircik/OSINTHunter.git
@@ -118,9 +108,16 @@ python -m app
 
 ### 自分で .exe をビルドする
 
-```bash
-build_exe.bat        # output goes to dist\OsintHunter.exe
+公開済みのファイルは[このフォークのリリース一覧](https://github.com/berkkivircik/OSINTHunter/releases)で確認できます。現在のソースから Windows 用の実行ファイルを作るには、リポジトリのフォルダーで次のコマンドを実行してください。
+
+```powershell
+.\build_exe.bat
 ```
+
+実行ファイルは `dist\OsintHunter.exe` に生成されます。
+
+> [!NOTE]
+> データは `.exe` の隣の `data` フォルダーに保存されます。実行ファイルに署名がないため、Windows SmartScreen が警告を表示することがあります。*More info → Run anyway* を選んでください。
 
 ## 🧩 モジュール
 

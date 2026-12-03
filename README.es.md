@@ -6,8 +6,7 @@
 
 <br>
 
-[![Release](https://img.shields.io/github/v/release/letox4/OsintHunter?style=for-the-badge&color=ff7a1a&labelColor=0d0a07&logo=github)](https://github.com/letox4/OsintHunter/releases/latest)
-[![Downloads](https://img.shields.io/github/downloads/letox4/OsintHunter/total?style=for-the-badge&color=ff7a1a&labelColor=0d0a07&logo=windows)](https://github.com/letox4/OsintHunter/releases)
+[![Versiones](https://img.shields.io/badge/GitHub-Releases-ff7a1a?style=for-the-badge&labelColor=0d0a07&logo=github)](https://github.com/berkkivircik/OSINTHunter/releases)
 [![Python](https://img.shields.io/badge/Python-3.11+-ff7a1a?style=for-the-badge&labelColor=0d0a07&logo=python&logoColor=ffb066)](https://www.python.org/)
 [![FastAPI](https://img.shields.io/badge/FastAPI-backend-ff7a1a?style=for-the-badge&labelColor=0d0a07&logo=fastapi&logoColor=ffb066)](https://fastapi.tiangolo.com/)
 [![License](https://img.shields.io/badge/licencia-MIT-ff7a1a?style=for-the-badge&labelColor=0d0a07)](LICENSE)
@@ -15,7 +14,7 @@
 [![Módulos](https://img.shields.io/badge/m%C3%B3dulos-49-ffb066?style=flat-square&labelColor=1c1209)](#-módulos)
 [![Sitios](https://img.shields.io/badge/sitios_por_usuario-400+-ffb066?style=flat-square&labelColor=1c1209)](#-módulos)
 [![Sin claves](https://img.shields.io/badge/funciona_sin_API_keys-s%C3%AD-ffb066?style=flat-square&labelColor=1c1209)](#-claves-de-api-opcionales)
-[![Idiomas](https://img.shields.io/badge/UI-ES%20%7C%20EN-ffb066?style=flat-square&labelColor=1c1209)](#)
+[![Idiomas](https://img.shields.io/badge/UI-ES%20%7C%20EN%20%7C%20TR-ffb066?style=flat-square&labelColor=1c1209)](#)
 [![Local](https://img.shields.io/badge/100%25-local-ffb066?style=flat-square&labelColor=1c1209)](#-privacidad)
 
 ### ${\color{#ff7a1a}\textsf{Encuentra.\ Conecta.\ Confirma.}}$
@@ -23,7 +22,7 @@
 **Plataforma OSINT de escritorio** que parte de un usuario, email, teléfono, nombre, dominio, IP o RUT<br>
 y construye un **grafo de investigación** con puntuación de confianza, mapa, línea de tiempo e informe.
 
-[**⬇️ Descargar .exe del proyecto original**](https://github.com/letox4/OsintHunter/releases/latest) ·
+[**Versiones**](https://github.com/berkkivircik/OSINTHunter/releases) ·
 [**🚀 Inicio rápido**](#-inicio-rápido) ·
 [**🧩 Módulos**](#-módulos) ·
 [**📸 Capturas**](#-capturas) ·
@@ -47,7 +46,7 @@ ${\color{#ff7a1a}\textsf{De\ un\ solo\ dato\ a\ un\ perfil\ completo,\ con\ prue
 | 🕸️ **Grafo vivo** | Cada hallazgo es un nodo; las relaciones se dibujan solas. Agrupa en burbujas por tipo, plataforma o **familia de alias**. |
 | 🎯 **Puntuación de confianza** | Cada cuenta recibe una nota 0-100 según nombre, foto, ubicación y enlaces cruzados. Separa a la persona real de sus **homónimos**. |
 | 🧬 **Familias de alias** | Detecta que `nyxaluna`, `nyxa.lun4` y `xnyxax` son la misma raíz (leet, repeticiones, prefijos) y prueba variantes. |
-| 🔁 **Reintento inteligente** | Cuando Instagram, TikTok o un WAF bloquean, reintenta con pausas y te deja una lista para comprobar a mano. |
+| 🔁 **Verificación de usuarios** | Si se agota el tiempo de conexión, se reintenta la consulta. Si LinkedIn exige iniciar sesión, aparece **Acceso restringido**. Usa **Revisar a mano** para registrar lo que veas en el navegador. |
 | 🇨🇱 **Fuentes de Chile** | RUT, patentes, NIC Chile, InfoProbidad, empresas por RUT y tesis universitarias. |
 | 🗺️ **Mapa y línea de tiempo** | Geocodifica ubicaciones y ordena cronológicamente creaciones de cuentas, commits, filtraciones y archivos. |
 | 📄 **Informe** | Exporta el caso a HTML/PDF listo para entregar. |
@@ -85,18 +84,9 @@ ${\color{#ff7a1a}\textsf{De\ un\ solo\ dato\ a\ un\ perfil\ completo,\ con\ prue
 
 ## 🚀 Inicio rápido
 
-Para usar la interfaz en turco y las comprobaciones de usuarios actualizadas, instala este fork desde el código con Python 3.11 o posterior.
+### Instalación desde el código
 
-### Opción 1 · Ejecutable (Windows)
-
-1. Descarga **`OsintHunter.exe`** desde [Releases](https://github.com/letox4/OsintHunter/releases/latest).
-2. Ponlo en cualquier carpeta y ábrelo. Se abre el navegador en `http://127.0.0.1:8787`.
-3. Crea un caso, escribe un usuario / email / teléfono / nombre y pulsa **Investigar**.
-
-> [!NOTE]
-> Los datos se guardan en una carpeta `data` junto al `.exe`. Windows SmartScreen puede avisar porque el ejecutable no está firmado: *Más información → Ejecutar de todas formas*.
-
-### Opción 2 · Desde el código
+Usa Python 3.11 o posterior. La aplicación se abre en `http://127.0.0.1:8787`. Elige English, Español o Türkçe en la barra superior.
 
 ```bash
 git clone https://github.com/berkkivircik/OSINTHunter.git
@@ -119,9 +109,16 @@ python -m app
 
 ### Generar tu propio .exe
 
-```bash
-build_exe.bat        # deja el resultado en dist\OsintHunter.exe
+Consulta las descargas publicadas en la [página de versiones de este fork](https://github.com/berkkivircik/OSINTHunter/releases). Para compilar el código actual en Windows, ejecuta este comando desde la carpeta del repositorio.
+
+```powershell
+.\build_exe.bat
 ```
+
+El script genera `dist\OsintHunter.exe`.
+
+> [!NOTE]
+> Los datos del ejecutable se guardan en una carpeta `data` junto al `.exe`. Windows SmartScreen puede avisar porque el ejecutable no está firmado: *Más información → Ejecutar de todas formas*.
 
 ## 🧩 Módulos
 
