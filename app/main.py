@@ -251,7 +251,13 @@ def manual_check(case_id: int, eid: str, body: ManualCheckIn):
     platforms = [p for p in a.get("_bloq_perfiles") or [] if p != body.site]
     if url is None and body.site in (a.get("_bloq_perfiles") or []):
         url = MANUAL_PROFILE_URLS.get(body.site, "").format(ent["value"]) or None
-    out = [db.update_attrs(case_id, eid, {"_bloq_sitios": sites, "_bloq_perfiles": platforms}, replace=True)]
+    if not url:
+        raise HTTPException(409, "La comprobación ya no está pendiente")
+    manual = dict(a.get("_estados_manuales") or {})
+    manual[body.site] = "found" if body.exists else "missing"
+    out = [db.update_attrs(case_id, eid, {
+        "_bloq_sitios": sites, "_bloq_perfiles": platforms, "_estados_manuales": manual,
+    }, replace=True)]
     edge = None
     if body.exists and url:
         acc, _ = db.upsert_entity(case_id, "account", url, {
@@ -439,10 +445,14 @@ async def import_case(file: UploadFile = File(...)):
 @app.get("/")
 def index():
     html = (WEB_DIR / "index.html").read_text(encoding="utf-8")
-    for asset in ("app.js", "style.css", "i18n.js", "i18n-en.js"):
+    for asset in ("app.js", "style.css", "i18n.js", "i18n-en.js", "i18n-tr.js"):
         version = int((WEB_DIR / asset).stat().st_mtime)
         html = html.replace(f'"{asset}"', f'"{asset}?v={version}"')
-    meta_tag = f'  <meta name="osint-token" content="{SESSION_TOKEN}">\n</head>'
+    lang = settings.get("lang")
+    if lang not in ("es", "en", "tr"):
+        lang = "es"
+    meta_tag = (f'  <meta name="osint-lang" content="{lang}">\n'
+                f'  <meta name="osint-token" content="{SESSION_TOKEN}">\n</head>')
     html = html.replace("</head>", meta_tag, 1)
     resp = Response(html, media_type="text/html", headers={"Cache-Control": "no-cache"})
     resp.set_cookie("osint_token", SESSION_TOKEN, samesite="strict", httponly=False, path="/")

@@ -23,7 +23,7 @@
 **Desktop OSINT platform** that starts from a username, email, phone, name, domain, IP or Chilean RUT<br>
 and builds an **investigation graph** with confidence scoring, a map, a timeline and a report.
 
-[**⬇️ Download .exe**](https://github.com/letox4/OsintHunter/releases/latest) ·
+[**⬇️ Download upstream .exe**](https://github.com/letox4/OsintHunter/releases/latest) ·
 [**🚀 Quick start**](#-quick-start) ·
 [**🧩 Modules**](#-modules) ·
 [**📸 Screenshots**](#-screenshots)
@@ -78,11 +78,13 @@ ${\color{#ff7a1a}\textsf{From\ a\ single\ clue\ to\ a\ full\ profile,\ with\ evi
   </tr>
   <tr>
     <td><img src="docs/screenshots/en/report.png" alt="Report"><br><b>📄 Report</b> · exportable to HTML/PDF</td>
-    <td><img src="docs/screenshots/en/spanish.png" alt="Spanish UI"><br><b>🌐 Bilingual</b> · one click switches the UI to Spanish</td>
+    <td><img src="docs/screenshots/en/spanish.png" alt="Spanish UI"><br><b>🌐 Languages</b> · choose English, Spanish or Turkish</td>
   </tr>
 </table>
 
 ## 🚀 Quick start
+
+For Turkish and the updated username checks, install this fork from source with Python 3.11 or later.
 
 ### Option 1 · Executable (Windows)
 
@@ -96,9 +98,14 @@ ${\color{#ff7a1a}\textsf{From\ a\ single\ clue\ to\ a\ full\ profile,\ with\ evi
 ### Option 2 · From source
 
 ```bash
-git clone https://github.com/letox4/OsintHunter.git
-cd OsintHunter
-start.bat            # creates the venv, installs dependencies and starts
+git clone https://github.com/berkkivircik/OSINTHunter.git
+cd OSINTHunter
+```
+
+On Windows
+
+```powershell
+.\start.bat
 ```
 
 On Linux / macOS:

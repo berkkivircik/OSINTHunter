@@ -23,7 +23,7 @@
 **Plataforma OSINT de escritorio** que parte de un usuario, email, teléfono, nombre, dominio, IP o RUT<br>
 y construye un **grafo de investigación** con puntuación de confianza, mapa, línea de tiempo e informe.
 
-[**⬇️ Descargar .exe**](https://github.com/letox4/OsintHunter/releases/latest) ·
+[**⬇️ Descargar .exe del proyecto original**](https://github.com/letox4/OsintHunter/releases/latest) ·
 [**🚀 Inicio rápido**](#-inicio-rápido) ·
 [**🧩 Módulos**](#-módulos) ·
 [**📸 Capturas**](#-capturas) ·
@@ -79,11 +79,13 @@ ${\color{#ff7a1a}\textsf{De\ un\ solo\ dato\ a\ un\ perfil\ completo,\ con\ prue
   </tr>
   <tr>
     <td><img src="docs/screenshots/es/report.png" alt="Informe"><br><b>📄 Informe</b> · exportable a HTML/PDF</td>
-    <td><img src="docs/screenshots/es/english.png" alt="English UI"><br><b>🌐 English UI</b> · interfaz bilingüe ES / EN</td>
+    <td><img src="docs/screenshots/es/english.png" alt="English UI"><br><b>🌐 Idiomas</b> · elige español, inglés o turco</td>
   </tr>
 </table>
 
 ## 🚀 Inicio rápido
+
+Para usar la interfaz en turco y las comprobaciones de usuarios actualizadas, instala este fork desde el código con Python 3.11 o posterior.
 
 ### Opción 1 · Ejecutable (Windows)
 
@@ -97,9 +99,14 @@ ${\color{#ff7a1a}\textsf{De\ un\ solo\ dato\ a\ un\ perfil\ completo,\ con\ prue
 ### Opción 2 · Desde el código
 
 ```bash
-git clone https://github.com/letox4/OsintHunter.git
-cd OsintHunter
-start.bat            # crea el entorno, instala dependencias y arranca
+git clone https://github.com/berkkivircik/OSINTHunter.git
+cd OSINTHunter
+```
+
+En Windows
+
+```powershell
+.\start.bat
 ```
 
 En Linux / macOS:

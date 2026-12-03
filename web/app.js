@@ -1,5 +1,9 @@
 "use strict";
 
+if (I18N.lang === "en") I18N.load(I18N_EN);
+if (I18N.lang === "tr") I18N.load(I18N_TR);
+I18N.start();
+
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const safeUrl = (u) => (typeof u === "string" && /^https?:\/\//i.test(u) ? u : null);
@@ -376,17 +380,42 @@ document.addEventListener("click", (ev) => {
 });
 
 // ---------------------------------------------------------------- casos
+const caseEdits = new Map();
+let caseEditTimer, caseWrite;
+
+function queueCaseEdit(changes, delay) {
+  if (!S.caseId) return;
+  caseEdits.set(S.caseId, { ...caseEdits.get(S.caseId), ...changes });
+  clearTimeout(caseEditTimer);
+  caseEditTimer = setTimeout(() => flushCaseEdits()?.catch((e) => toast(e.message, true)), delay);
+}
+
+async function writeCaseEdits() {
+  while (caseEdits.size) {
+    const [id, changes] = caseEdits.entries().next().value;
+    await api(`/api/cases/${id}`, { method: "PATCH", body: changes });
+    if (caseEdits.get(id) === changes) caseEdits.delete(id);
+  }
+}
+
+function flushCaseEdits() {
+  clearTimeout(caseEditTimer);
+  if (!caseWrite && caseEdits.size) caseWrite = writeCaseEdits().finally(() => { caseWrite = null; });
+  return caseWrite;
+}
+
 async function loadCases(selectId) {
   S.cases = await api("/api/cases");
   const sel = $("#caseSelect");
   sel.innerHTML = S.cases.length
-    ? S.cases.map((c) => `<option value="${c.id}">${esc(c.name)} (${c.entities})</option>`).join("")
+    ? S.cases.map((c) => `<option data-notr value="${c.id}">${esc(c.name)} (${c.entities})</option>`).join("")
     : `<option value="">— Sin casos —</option>`;
   if (selectId) sel.value = String(selectId);
   else if (S.caseId) sel.value = String(S.caseId);
 }
 
 async function openCase(id) {
+  await flushCaseEdits();
   await flushPendingDelete();
   S.caseId = id ? Number(id) : null;
   localStorage.setItem("osint-case", S.caseId ?? "");
@@ -465,7 +494,7 @@ async function ensureCase(defaultName) {
 
 $("#caseSelect").addEventListener("change", (e) => openCase(e.target.value));
 $("#newCaseBtn").addEventListener("click", async () => {
-  const name = prompt("Nombre del nuevo caso:", "Investigación " + new Date().toLocaleDateString());
+  const name = prompt("Nombre del nuevo caso:", I18N.tr("Investigación " + new Date().toLocaleDateString(I18N.locale)));
   if (name === null) return;
   const c = await api("/api/cases", { method: "POST", body: { name } });
   await loadCases(c.id);
@@ -485,7 +514,10 @@ $("#deleteCaseBtn").addEventListener("click", async () => {
   await flushPendingDelete();
   const cur = S.cases.find((c) => c.id === S.caseId);
   if (!confirm(`¿Eliminar el caso «${cur?.name}» y todos sus datos?`)) return;
-  await api(`/api/cases/${S.caseId}`, { method: "DELETE" });
+  const id = S.caseId;
+  await flushCaseEdits();
+  await api(`/api/cases/${id}`, { method: "DELETE" });
+  caseEdits.delete(id);
   await loadCases();
   await openCase(S.cases[0]?.id ?? null);
 });
@@ -702,7 +734,7 @@ function renderSources() {
   $("#sourcesList").innerHTML = order.map((eid) => {
     const ent = S.entities.get(eid);
     const items = [...groups.get(eid).values()].sort((a, b) => (a.status === "running" ? -1 : 0) - (b.status === "running" ? -1 : 0));
-    const title = ent ? badge(ent.type) + " " + esc(ent.label) : eid === "case" ? "Análisis del caso" : esc(eid);
+    const title = ent ? badge(ent.type) + ` <span data-notr>${esc(ent.label)}</span>` : eid === "case" ? "Análisis del caso" : esc(eid);
     return `<div><div class="src-group-title" data-eid="${esc(eid)}">${title}</div>` +
       items.map((r) => {
         const [icon, cls] = STATUS[r.status] || ["?", ""];
@@ -868,20 +900,20 @@ function renderDetails() {
   const myGroup = S.layout.groups.find((g) => g.members?.includes(ent.id));
   const deepMods = Object.values(S.modules).filter((m) => m.deep && m.inputs.includes(ent.type));
   const manual = ent.type === "username" ? manualChecks(ent) : [];
+  const coverageBox = ent.type === "username" ? usernameCoverage({...a._estado_barrido, ...a._estado_perfiles, ...a._estados_manuales}) : "";
   const nUsers = [...S.entities.values()].filter((e) => e.type === "username").length;
   const deepBox = deepMods.length ? `<div class="section deep-box"><h4>¿No encontraste mucho? Buscar a fondo</h4>
       ${deepMods.map((m) => {
         const r = latest.get(m.name);
         const busy = S.running.has(`${ent.id}|${m.name}`);
         const retry = m.name === "retry_blocked";
-        const label = retry && manual.length && !r ? `${m.title} (${manual.length})` : m.title;
-        return `<div class="deep-item"><button class="small" data-deep="${esc(m.name)}" ${busy ? "disabled" : ""}>${busy ? "Buscando…" : esc(label)}</button>
+        return `<div class="deep-item"><button class="small" data-deep="${esc(m.name)}" ${busy ? "disabled" : ""}>${busy ? "Buscando…" : esc(m.title)}</button>
           <span class="muted small">${esc(r ? r.message || "" : m.description)}</span>
           ${retry && nUsers > 1 ? `<button class="ghost small" data-deepall="${esc(m.name)}" title="Lo lanza a la vez en cada usuario del caso">En los ${nUsers} usuarios del caso</button>` : ""}</div>`;
       }).join("")}</div>` : "";
   const manualBox = manual.length ? `<div class="section"><details class="dork-group">
       <summary>Revisar a mano (${manual.length})</summary>
-      <div class="muted small" style="margin:4px 0">Estos sitios bloquean a los programas, pero no a tu navegador. Ábrelos y marca si el perfil existe.</div>
+      <div class="muted small" style="margin:4px 0">La comprobación automática no concluyó o no está disponible. Marca el resultado solo si puedes comprobar el perfil en el navegador.</div>
       <div class="variant-btns"><button class="ghost small" data-mcheck="*" data-exists="0">Descartar toda la lista</button></div>
       ${manual.map(([site, url]) => `<div class="manual-check">${link(url, site)}
         <span class="variant-btns"><button class="ghost small" data-mcheck="${esc(site)}" data-exists="1">Existe</button><button class="ghost small" data-mcheck="${esc(site)}" data-exists="0">No existe</button></span></div>`).join("")}
@@ -941,6 +973,7 @@ function renderDetails() {
     ${variantBox}
     ${deepBox}
     ${manualBox}
+    ${coverageBox}
     ${aiSummary}
     ${confBox}
     ${rows ? `<details class="det-sec" open><summary class="det-sec-title"><span>Identidad y datos</span></summary><table class="attrs">${rows}</table></details>` : ""}
@@ -1274,9 +1307,7 @@ const GROUP_COLORS = ["#ff9f43", "#4fc3f7", "#b388ff", "#69f0ae", "#ff6e9c", "#f
 const grpNode = (gid) => `grp:${gid}`;
 const isGroupId = (id) => typeof id === "string" && id.startsWith("grp:");
 const groupById = (gid) => S.layout.groups.find((g) => g.id === gid);
-const saveLayout = debounce(() => {
-  if (S.caseId) api(`/api/cases/${S.caseId}`, { method: "PATCH", body: { layout: S.layout } }).catch(() => {});
-}, 500);
+const saveLayout = () => queueCaseEdit({ layout: S.layout }, 500);
 
 /** Cuentas que salieron sólo de este usuario. */
 function accountsOf(uid) {
@@ -1525,7 +1556,36 @@ function aliasGroup(fam) {
   return newGroup({ name: `Alias «${fam.root}»`, kind: "alias", members: ids });
 }
 
-const BLOCKED_PROFILE_URLS = { Instagram: "https://www.instagram.com/{}/", TikTok: "https://www.tiktok.com/@{}" };
+const BLOCKED_PROFILE_URLS = {
+  Instagram: "https://www.instagram.com/{}",
+  TikTok: "https://www.tiktok.com/@{}",
+  "X/Twitter": "https://x.com/{}",
+  Reddit: "https://www.reddit.com/user/{}",
+  YouTube: "https://www.youtube.com/@{}",
+  Twitch: "https://www.twitch.tv/{}",
+};
+
+function usernameCoverage(outcomes) {
+  const entries = Object.entries(outcomes);
+  if (!entries.length) return "";
+  const groups = {
+    found: "Perfil encontrado",
+    missing: "Sin coincidencia",
+    blocked: "Acceso restringido",
+    error: "Respuesta no verificable",
+    ambiguous: "Verificación inconclusa",
+    invalid: "Formato de usuario no admitido",
+    manual: "Solo revisión manual",
+  };
+  return `<div class="section"><details class="dork-group">
+    <summary>Cobertura de la búsqueda de usuario (${entries.length})</summary>
+    ${Object.entries(groups).map(([state, label]) => {
+      const sites = entries.filter(([, result]) => result === state).map(([name]) => name).sort((a, b) => a.localeCompare(b));
+      return sites.length ? `<details><summary>${label} (${sites.length})</summary>
+        <div class="muted small" data-notr>${esc(sites.join(", "))}</div></details>` : "";
+    }).join("")}
+  </details></div>`;
+}
 
 /** Sitios que no se pudieron comprobar solos: [[sitio, url]]. */
 function manualChecks(ent) {
@@ -1533,10 +1593,13 @@ function manualChecks(ent) {
   const prof = (a._bloq_perfiles || []).filter((p) => BLOCKED_PROFILE_URLS[p])
     .map((p) => [p, BLOCKED_PROFILE_URLS[p].replace("{}", ent.value)]);
   const rank = (s) => { const i = MANUAL_FIRST.indexOf(s.toLowerCase()); return i < 0 ? 999 : i; };
-  return [...prof, ...Object.entries(a._bloq_sitios || {}).sort((x, y) => rank(x[0]) - rank(y[0]) || x[0].localeCompare(y[0]))];
+  const sites = new Map([...Object.entries(a._bloq_sitios || {}), ...prof]);
+  for (const site of Object.keys(a._estados_manuales || {})) sites.delete(site);
+  return [...sites].sort((x, y) => rank(x[0]) - rank(y[0]) || x[0].localeCompare(y[0]));
 }
 /** Redes donde suele estar una persona corriente: van primero en «Revisar a mano». */
-const MANUAL_FIRST = ["pinterest", "tumblr", "vsco", "wattpad", "spotify", "soundcloud", "linktree", "deviantart", "letterboxd",
+const MANUAL_FIRST = ["instagram", "tiktok", "x/twitter", "facebook", "reddit", "youtube", "twitch", "linkedin", "threads", "snapchat",
+  "pinterest", "tumblr", "vsco", "wattpad", "spotify", "soundcloud", "linktree", "deviantart", "letterboxd",
   "archive of our own", "fandom", "9gag", "smule", "mydramalist", "artstation", "behance", "kofi", "redbubble", "xbox gamertag",
   "psnprofiles.com", "fortnitetracker", "osu!", "exophase", "curseforge", "musescore", "discogs", "rate your music", "rumble",
   "academia.edu", "untappd", "codepen", "gamefaqs"];
@@ -1738,7 +1801,7 @@ function renderMap() {
     if (!Number.isFinite(lat) || !Number.isFinite(lon) || ent.attrs._lat == null || !visibleEnt(ent)) continue;
     const near = neighbours(ent.id).filter(([o]) => visibleEnt(o));
     const color = typeInfo(ent.type).color;
-    const pop = `<div class="map-pop"><b data-goto="${esc(ent.id)}">${esc(ent.label)}</b>
+    const pop = `<div class="map-pop"><b data-notr data-goto="${esc(ent.id)}">${esc(ent.label)}</b>
       <div class="muted small">${esc(typeInfo(ent.type).label)} · ${lat.toFixed(4)}, ${lon.toFixed(4)}</div>
       ${near.length ? `<ul>${near.slice(0, 40).map(([o, rel]) => `<li data-goto="${esc(o.id)}">${esc(short(o.label, 40))} <span class="muted small">${esc(rel)}</span></li>`).join("")}</ul>` : ""}</div>`;
     L.circleMarker([lat, lon], { radius: 7 + Math.min(near.length, 8), color: "#ff7a1a", fillColor: color, fillOpacity: 0.7, weight: 2 })
@@ -1809,7 +1872,7 @@ function renderTimeline() {
     const future = e.d.getTime() > now ? ` <span class="muted">(futuro)</span>` : "";
     return `${head}<div class="tl-item" data-goto="${esc(e.ent.id)}">
       <div class="tl-date">${esc(e.txt)}</div><span class="dot" style="background:${typeInfo(e.ent.type).color}"></span>
-      <div class="tl-what">${esc(e.key)}${future}: <b>${esc(e.ent.label)}</b> <span class="muted">${esc(typeInfo(e.ent.type).label)}</span></div></div>`;
+      <div class="tl-what"><span data-notr>${esc(I18N.trKey(e.key))}</span>${future}: <b data-notr>${esc(e.ent.label)}</b> <span class="muted">${esc(typeInfo(e.ent.type).label)}</span></div></div>`;
   }).join("");
 }
 $("#timeline").addEventListener("click", (ev) => {
@@ -1817,17 +1880,27 @@ $("#timeline").addEventListener("click", (ev) => {
   if (id) select(id);
 });
 
+function matchingEntities(query) {
+  const entities = [...S.entities.values()];
+  if (!query) return entities;
+  const q = query.toLowerCase();
+  const localQuery = query.toLocaleLowerCase(I18N.locale);
+  return entities.filter((e) => {
+    const type = typeInfo(e.type).label;
+    return e.label.toLowerCase().includes(q) || e.value.toLowerCase().includes(q) || type.toLowerCase().includes(q)
+      || I18N.tr(type).toLocaleLowerCase(I18N.locale).includes(localQuery);
+  });
+}
+
 function renderList() {
-  const q = $("#listFilter").value.trim().toLowerCase();
   const degree = {};
   for (const e of S.edges) { degree[e.src] = (degree[e.src] || 0) + 1; degree[e.dst] = (degree[e.dst] || 0) + 1; }
-  const rows = [...S.entities.values()]
-    .filter((e) => !q || e.label.toLowerCase().includes(q) || e.value.toLowerCase().includes(q) || typeInfo(e.type).label.toLowerCase().includes(q))
+  const rows = matchingEntities($("#listFilter").value.trim())
     .sort((a, b) => a.type.localeCompare(b.type) || a.label.localeCompare(b.label));
   S.listRows = rows.map((e) => e.id);
   const allOn = rows.length && rows.every((e) => S.listSel.has(e.id));
   $("#entityTable").innerHTML = `<thead><tr><th><input type="checkbox" data-selall title="Marcar todas las filas visibles"${allOn ? " checked" : ""}></th><th>Tipo</th><th>Entidad</th><th>Conexiones</th><th>Fuentes</th></tr></thead><tbody>` +
-    rows.map((e) => `<tr data-id="${esc(e.id)}"${e.attrs._verdict === "descartada" ? ' style="opacity:.45"' : ""}><td><input type="checkbox" data-sel="${esc(e.id)}"${S.listSel.has(e.id) ? " checked" : ""}></td><td>${badge(e.type)}</td><td>${e.attrs._verdict === "confirmada" ? '<span class="conf Alta">✔ Confirmada</span> ' : e.attrs._verdict === "descartada" ? '<span class="conf">Descartada</span> ' : ""}${esc(e.label)}${e.label !== e.value ? `<div class="muted small">${esc(short(e.value, 80))}</div>` : ""}</td>
+    rows.map((e) => `<tr data-id="${esc(e.id)}"${e.attrs._verdict === "descartada" ? ' style="opacity:.45"' : ""}><td><input type="checkbox" data-sel="${esc(e.id)}"${S.listSel.has(e.id) ? " checked" : ""}></td><td>${badge(e.type)}</td><td>${e.attrs._verdict === "confirmada" ? '<span class="conf Alta">✔ Confirmada</span> ' : e.attrs._verdict === "descartada" ? '<span class="conf">Descartada</span> ' : ""}<span data-notr>${esc(e.label)}</span>${e.label !== e.value ? `<div data-notr class="muted small">${esc(short(e.value, 80))}</div>` : ""}</td>
       <td>${degree[e.id] || 0}</td><td class="muted small">${esc((e.attrs._fuentes || []).join(", "))}</td></tr>`).join("") + "</tbody>";
   updateListDelete();
 }
@@ -1855,10 +1928,7 @@ $("#entityTable").addEventListener("click", (ev) => {
   if (tr) select(tr.dataset.id);
 });
 
-const saveNotes = debounce(() => {
-  if (S.caseId) api(`/api/cases/${S.caseId}`, { method: "PATCH", body: { notes: $("#notesArea").value } }).catch(() => {});
-}, 600);
-$("#notesArea").addEventListener("input", saveNotes);
+$("#notesArea").addEventListener("input", (e) => queueCaseEdit({ notes: e.target.value }, 600));
 
 // ---------------------------------------------------------------- herramientas del grafo
 $("#fitBtn").addEventListener("click", () => cy.fit(undefined, 40));
@@ -1871,8 +1941,23 @@ $("#pngBtn").addEventListener("click", () => {
   a.click();
 });
 $("#exportBtn").addEventListener("click", () => { if (S.caseId) window.location = `/api/cases/${S.caseId}/export`; });
-$("#langBtn").textContent = I18N.lang === "en" ? "🌐 Español" : "🌐 English";
-$("#langBtn").addEventListener("click", () => I18N.setLang(I18N.lang === "en" ? "es" : "en"));
+const languageSelect = $("#languageSelect");
+languageSelect.value = I18N.lang;
+async function changeLanguage(lang) {
+  if (lang === I18N.lang || languageSelect.disabled) return;
+  languageSelect.disabled = true;
+  try {
+    await api("/api/settings", { method: "PUT", body: { lang } });
+    await flushCaseEdits();
+    localStorage.setItem("osint-lang", lang);
+    location.reload();
+  } catch (error) {
+    languageSelect.value = I18N.lang;
+    languageSelect.disabled = false;
+    toast(error.message, true);
+  }
+}
+languageSelect.addEventListener("change", () => changeLanguage(languageSelect.value));
 
 // ---------------------------------------------------------------- informe
 const REPORT_SECTIONS = [
@@ -1931,8 +2016,8 @@ function buildReport() {
     const at = a.attrs || {};
     const verdict = at._verdict === "confirmada" ? `<span class="ok">✔ Confirmada</span>` : at["Nivel de confianza"] ? `${esc(I18N.tr(at["Nivel de confianza"]))} (${esc(at.Confianza ?? "?")})` : "—";
     const url = safeUrl(a.value);
-    return `<tr><td>${esc(at.Plataforma || "")}</td><td>${esc(at.Usuario || "")}</td>
-      <td>${url ? `<a href="${esc(url)}">${esc(short(url, 60))}</a>` : esc(short(a.label, 60))}</td><td>${verdict}</td>
+    return `<tr><td data-notr>${esc(at.Plataforma || "")}</td><td data-notr>${esc(at.Usuario || "")}</td>
+      <td data-notr>${url ? `<a href="${esc(url)}">${esc(short(url, 60))}</a>` : esc(short(a.label, 60))}</td><td>${verdict}</td>
       <td class="small">${esc((at["Señales"] || []).slice(0, 2).join(" · "))}</td></tr>`;
   }).join("");
 
@@ -1940,15 +2025,15 @@ function buildReport() {
     const list = byType(t).filter((e) => !e.root || t === "person");
     if (!list.length) return "";
     return `<section><h2>${esc(label)} <span class="muted">(${list.length})</span></h2>
-      ${list.slice(0, 80).map((e) => `<div class="item"><div class="item-h"><b>${esc(e.label)}</b>
+      ${list.slice(0, 80).map((e) => `<div class="item"><div class="item-h"><b data-notr>${esc(e.label)}</b>
         <span class="muted small">${esc(reportOrigin(e))}</span></div>${reportAttrs(e, t === "person" ? 30 : 10)}</div>`).join("")}
       ${list.length > 80 ? `<p class="muted">… y ${list.length - 80} más.</p>` : ""}</section>`;
   }).join("");
 
   const tl = timelineEvents().filter((e) => e.ent.attrs?._verdict !== "descartada");
-  const tlRows = tl.slice(0, 200).map((e) => `<tr><td>${esc(e.txt)}</td><td>${esc(e.key)}</td><td>${esc(e.ent.label)}</td><td class="muted">${esc(typeInfo(e.ent.type).label)}</td></tr>`).join("");
+  const tlRows = tl.slice(0, 200).map((e) => `<tr><td>${esc(e.txt)}</td><td data-notr>${esc(I18N.trKey(e.key))}</td><td data-notr>${esc(e.ent.label)}</td><td class="muted">${esc(typeInfo(e.ent.type).label)}</td></tr>`).join("");
 
-  return `<!doctype html><html lang="es"><head><meta charset="utf-8"><title>Informe · ${esc(kase?.name || "Caso")}</title>
+  return `<!doctype html><html lang="es"><head><meta charset="utf-8"><title data-notr>${esc(I18N.tr("Informe"))} · ${esc(kase?.name || I18N.tr("Caso"))}</title>
 <style>
   :root { --acc: #e8650a; }
   * { box-sizing: border-box; }
@@ -1975,15 +2060,15 @@ function buildReport() {
 </style></head><body>
 <div class="toolbar"><span>Revisa el informe y guárdalo como PDF desde el diálogo de impresión.</span><button onclick="window.print()">Guardar como PDF / Imprimir</button></div>
 <div class="page">
-<header><div><div class="brand">OSINT HUNTER · INFORME</div><h1>${esc(kase?.name || "Caso")}</h1>
-  <div class="muted">Investigado: ${roots.map((r) => `<b>${esc(r.label)}</b> (${esc(I18N.tr(typeInfo(r.type).label))})`).join(", ") || "—"}</div></div>
+<header><div><div class="brand">OSINT HUNTER · INFORME</div><h1 data-notr>${esc(kase?.name || I18N.tr("Caso"))}</h1>
+  <div class="muted">Investigado: ${roots.map((r) => `<b data-notr>${esc(r.label)}</b> (${esc(I18N.tr(typeInfo(r.type).label))})`).join(", ") || "—"}</div></div>
   <div class="muted small" style="text-align:right">${esc(now.toLocaleDateString(I18N.locale, { dateStyle: "long" }))}<br>${esc(now.toLocaleTimeString(I18N.locale, { timeStyle: "short" }))}<br>${ents.length} entidades</div></header>
 
 <h2>Resumen</h2>
 ${keyFacts.length ? `<ul class="facts">${keyFacts.map((f) => `<li>${esc(f)}</li>`).join("")}</ul>` : `<p class="muted">Sin hallazgos todavía.</p>`}
 <p class="muted small">${counts.map(([l, n]) => `${esc(I18N.tr(l))}: ${n}`).join(" · ")}</p>
-${ai.length ? `<h2>Resumen de la IA</h2>${ai.map((x) => `<div class="ai">${esc(x)}</div>`).join("")}` : ""}
-${notes ? `<h2>Notas del analista</h2><div class="notes">${esc(notes)}</div>` : ""}
+${ai.length ? `<h2>Resumen de la IA</h2>${ai.map((x) => `<div class="ai" data-notr>${esc(x)}</div>`).join("")}` : ""}
+${notes ? `<h2>Notas del analista</h2><div class="notes" data-notr>${esc(notes)}</div>` : ""}
 
 ${accounts.length ? `<h2>Cuentas <span class="muted">(${accounts.length})</span></h2>
 <table><thead><tr><th>Plataforma</th><th>Usuario</th><th>Enlace</th><th>¿Es la persona?</th><th>Señales</th></tr></thead><tbody>${accRows}</tbody></table>` : ""}
@@ -1994,7 +2079,7 @@ ${tlRows ? `<h2>Cronología</h2><table><thead><tr><th>Fecha</th><th>Qué</th><th
 
 ${img ? `<h2 style="break-before: page">Grafo del caso</h2><img class="graph" src="${img}" alt="Grafo">` : ""}
 
-${discarded.length ? `<h2>Descartadas por el analista <span class="muted">(${discarded.length})</span></h2><p class="small muted">${discarded.map((d) => esc(d.label)).join(" · ")}</p>` : ""}
+${discarded.length ? `<h2>Descartadas por el analista <span class="muted">(${discarded.length})</span></h2><p class="small muted" data-notr>${discarded.map((d) => esc(d.label)).join(" · ")}</p>` : ""}
 <h2>Fuentes consultadas</h2><p class="small muted">${sources.map(esc).join(" · ") || "—"}</p>
 <p class="small muted">Informe generado con OsintHunter a partir de fuentes abiertas. La confianza de cada cuenta es una estimación automática; las marcadas «Confirmada» fueron verificadas por el analista.</p>
 </div></body></html>`;
@@ -2118,6 +2203,7 @@ function switchTab(tabName) {
 
 function buildCommandItems(query) {
   const q = query.trim().toLowerCase();
+  const localQuery = query.trim().toLocaleLowerCase(I18N.locale);
   const items = [];
 
   if (query.trim().length >= 2) {
@@ -2134,9 +2220,7 @@ function buildCommandItems(query) {
   }
 
   // Nodos del caso actual
-  const matchingNodes = [...S.entities.values()]
-    .filter((e) => !q || e.label.toLowerCase().includes(q) || e.value.toLowerCase().includes(q) || typeInfo(e.type).label.toLowerCase().includes(q))
-    .slice(0, q ? 12 : 5);
+  const matchingNodes = matchingEntities(query.trim()).slice(0, q ? 12 : 5);
   for (const e of matchingNodes) {
     items.push({
       label: `Ir a nodo: ${e.label}`,
@@ -2165,16 +2249,17 @@ function buildCommandItems(query) {
     { label: "Encuadrar grafo", cat: "Grafo", kbd: "F", run: () => $("#fitBtn").click() },
     { label: "Reordenar grafo", cat: "Grafo", run: () => $("#layoutBtn").click() },
     { label: "Ajustes y claves API", cat: "Configuración", run: () => openSettings() },
-    { label: "Cambiar idioma (Español / English)", cat: "Configuración", run: () => $("#langBtn").click() },
+    ...Array.from(languageSelect.options).filter((o) => o.value !== I18N.lang)
+      .map((o) => ({ label: o.text, cat: "Idioma", run: () => changeLanguage(o.value) })),
     { label: "Atajos de teclado", cat: "Ayuda", kbd: "?", run: () => $("#shortcutsDlg").showModal() },
   ];
   if (S.jobs.size) {
     staticCmds.unshift({ label: "Cancelar escaneo activo", cat: "Escaneo", run: () => cancelActiveJobs() });
   }
   for (const c of staticCmds) {
-    const trLabel = I18N.tr(c.label).toLowerCase();
-    const trCat = I18N.tr(c.cat).toLowerCase();
-    if (!q || c.label.toLowerCase().includes(q) || trLabel.includes(q) || c.cat.toLowerCase().includes(q) || trCat.includes(q)) {
+    const trLabel = I18N.tr(c.label).toLocaleLowerCase(I18N.locale);
+    const trCat = I18N.tr(c.cat).toLocaleLowerCase(I18N.locale);
+    if (!q || c.label.toLowerCase().includes(q) || trLabel.includes(localQuery) || c.cat.toLowerCase().includes(q) || trCat.includes(localQuery)) {
       items.push(c);
     }
   }

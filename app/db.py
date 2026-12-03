@@ -198,6 +198,14 @@ class DB:
     @staticmethod
     def _entity(row) -> dict:
         attrs = json.loads(row["attrs"] or "{}") if isinstance(row["attrs"], str) else (row["attrs"] or {})
+        if row["type"] == "username":
+            # Old scans did not retain evidence for negative results.
+            for field, version in (("_estado_perfiles", "_version_perfiles"), ("_estado_barrido", "_version_barrido")):
+                if not attrs.get(version) and isinstance(attrs.get(field), dict):
+                    attrs[field] = {
+                        name: "ambiguous" if state == "missing" else state
+                        for name, state in attrs[field].items()
+                    }
         return {
             "id": row["id"],
             "type": row["type"],

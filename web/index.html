@@ -23,7 +23,11 @@
     <button id="helpBtn" class="ghost icon" title="Atajos de teclado (?)">?</button>
     <button id="importBtn" class="ghost" title="Importar un caso desde un archivo JSON">Importar caso</button>
     <input type="file" id="importFile" accept=".json" hidden>
-    <button id="langBtn" class="ghost" data-notr title="Idioma / Language"></button>
+    <select id="languageSelect" title="Idioma" aria-label="Idioma">
+      <option value="es" lang="es" data-notr>Español</option>
+      <option value="en" lang="en" data-notr>English</option>
+      <option value="tr" lang="tr" data-notr>Türkçe</option>
+    </select>
     <button id="settingsBtn" title="Configurar opciones, IA y claves API">Ajustes y claves API</button>
   </div>
 </header>
@@ -249,6 +253,7 @@
 <script src="vendor/leaflet.js"></script>
 <script src="i18n.js"></script>
 <script src="i18n-en.js"></script>
+<script src="i18n-tr.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

@@ -23,7 +23,7 @@
 ユーザー名、メールアドレス、電話番号、氏名、ドメイン、IP、またはチリの RUT から調査を始める、**デスクトップ版の OSINT プラットフォーム**です。<br>
 信頼度スコア、地図、タイムライン、レポートを備えた**調査グラフ**を作り上げます。
 
-[**⬇️ .exe をダウンロード**](https://github.com/letox4/OsintHunter/releases/latest) ·
+[**⬇️ オリジナル版の .exe をダウンロード**](https://github.com/letox4/OsintHunter/releases/latest) ·
 [**🚀 クイックスタート**](#-クイックスタート) ·
 [**🧩 モジュール**](#-モジュール) ·
 [**📸 スクリーンショット**](#-スクリーンショット)
@@ -78,11 +78,13 @@ ${\color{#ff7a1a}\textsf{たった一つの手がかりから完全なプロフ�
   </tr>
   <tr>
     <td><img src="docs/screenshots/en/report.png" alt="レポート"><br><b>📄 レポート</b> · HTML/PDF に書き出し可能</td>
-    <td><img src="docs/screenshots/en/spanish.png" alt="スペイン語の UI"><br><b>🌐 バイリンガル</b> · ワンクリックで UI がスペイン語に切り替わります</td>
+    <td><img src="docs/screenshots/en/spanish.png" alt="スペイン語の UI"><br><b>🌐 表示言語</b> · 英語、スペイン語、トルコ語から選べます</td>
   </tr>
 </table>
 
 ## 🚀 クイックスタート
+
+トルコ語の画面と更新されたユーザー名チェックを使うには、Python 3.11 以降でこのフォークをソースからインストールしてください。
 
 ### 方法 1 · 実行ファイル（Windows）
 
@@ -96,9 +98,14 @@ ${\color{#ff7a1a}\textsf{たった一つの手がかりから完全なプロフ�
 ### 方法 2 · ソースから
 
 ```bash
-git clone https://github.com/letox4/OsintHunter.git
-cd OsintHunter
-start.bat            # creates the venv, installs dependencies and starts
+git clone https://github.com/berkkivircik/OSINTHunter.git
+cd OSINTHunter
+```
+
+Windows の場合
+
+```powershell
+.\start.bat
 ```
 
 Linux / macOS の場合：

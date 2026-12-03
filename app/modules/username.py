@@ -1,5 +1,5 @@
 import asyncio
-import html
+from html.parser import HTMLParser
 import json
 import random
 import re
@@ -39,7 +39,38 @@ PROFILE_URLS = {
 
 
 class Blocked(Exception):
-    """La plataforma ha limitado o bloqueado la consulta: no sabemos si la cuenta existe."""
+    """La respuesta de la plataforma no permite comprobar si la cuenta existe."""
+
+
+class AccessRestricted(Blocked):
+    """La plataforma denegó la petición o exigió una verificación de acceso."""
+
+
+def _access_restricted(response: httpx.Response, text: str) -> bool:
+    return (response.status_code in (401, 403, 429, 451)
+            or (response.status_code == 999 and response.url.host in ("linkedin.com", "www.linkedin.com")
+                and "authwall" in text[:100_000].lower())
+            or response.headers.get("cf-mitigated") == "challenge"
+            or response.headers.get("x-amzn-waf-action") in ("challenge", "captcha")
+            or bool(CHALLENGE_TITLE.search(text[:100_000]))
+            or any(marker in text for marker in WAF_MARKERS)
+            or "<title>Threads • Log in</title>" in text)
+
+
+def _require_profile_response(response: httpx.Response) -> None:
+    if _access_restricted(response, response.text[:100_000]):
+        raise AccessRestricted(response.url.host)
+    if response.is_server_error:
+        response.raise_for_status()
+
+
+async def _profile_json(ctx, url: str, **kwargs):
+    response = await ctx.http.get(url, **kwargs)
+    _require_profile_response(response)
+    try:
+        return response.status_code, response.json()
+    except ValueError:
+        return response.status_code, None
 
 
 def _txt(html: str | None) -> str:
@@ -60,7 +91,9 @@ async def p_github(ctx, u):
     h = {"Accept": "application/vnd.github+json"}
     if ctx.key("github"):
         h["Authorization"] = f"Bearer {ctx.key('github')}"
-    st, d = await ctx.get_json(f"https://api.github.com/users/{u}", headers=h)
+    st, d = await _profile_json(ctx, f"https://api.github.com/users/{u}", headers=h)
+    if st == 404 and isinstance(d, dict) and d.get("message") == "Not Found":
+        return "missing"
     if st != 200 or not isinstance(d, dict):
         return None
     login = d["login"]
@@ -118,8 +151,10 @@ async def p_github(ctx, u):
 
 
 async def p_gitlab(ctx, u):
-    st, d = await ctx.get_json(f"https://gitlab.com/api/v4/users?username={u}")
-    if st != 200 or not d:
+    st, d = await _profile_json(ctx, f"https://gitlab.com/api/v4/users?username={u}")
+    if st == 200 and d == []:
+        return "missing"
+    if st != 200 or not isinstance(d, list) or not d:
         return None
     base = d[0]
     st, full = await ctx.get_json(f"https://gitlab.com/api/v4/users/{base['id']}")
@@ -145,10 +180,12 @@ async def p_gitlab(ctx, u):
 
 
 async def p_keybase(ctx, u):
-    st, d = await ctx.get_json(
+    st, d = await _profile_json(ctx,
         f"https://keybase.io/_/api/1.0/user/lookup.json?usernames={u}&fields=basics,profile,proofs_summary,pictures"
     )
     them = (d or {}).get("them") if isinstance(d, dict) else None
+    if st == 200 and them == [None] and d.get("status") == {"code": 0, "name": "OK"}:
+        return "missing"
     if st != 200 or not them or not them[0]:
         return None
     t = them[0]
@@ -176,7 +213,15 @@ async def p_keybase(ctx, u):
 
 
 async def p_hackernews(ctx, u):
-    st, d = await ctx.get_json(f"https://hacker-news.firebaseio.com/v0/user/{u}.json")
+    st, d = await _profile_json(ctx, f"https://hacker-news.firebaseio.com/v0/user/{u}.json")
+    if st == 200 and d is None:
+        # La API sólo incluye usuarios con actividad pública.
+        page = await ctx.http.get("https://news.ycombinator.com/user", params={"id": u})
+        _require_profile_response(page)
+        if (page.status_code == 200 and page.url.host == "news.ycombinator.com"
+                and page.url.path == "/user" and page.url.params.get("id") == u
+                and page.text.strip() == "No such user."):
+            return "missing"
     if st != 200 or not isinstance(d, dict):
         return None
     about = _txt(d.get("about"))
@@ -191,7 +236,10 @@ async def p_hackernews(ctx, u):
 
 async def p_bluesky(ctx, u):
     actor = u if "." in u else f"{u}.bsky.social"
-    st, d = await ctx.get_json(f"https://public.api.bsky.app/xrpc/app.bsky.actor.getProfile?actor={actor}")
+    st, d = await _profile_json(ctx, f"https://public.api.bsky.app/xrpc/app.bsky.actor.getProfile?actor={actor}")
+    if st == 400 and isinstance(d, dict):
+        if d.get("error") == "ProfileNotFound" or (d.get("error"), d.get("message")) == ("InvalidRequest", "Profile not found"):
+            return "missing"
     if st != 200 or not isinstance(d, dict) or not d.get("handle"):
         return None
     return {
@@ -213,7 +261,9 @@ async def p_bluesky(ctx, u):
 
 
 async def p_mastodon(ctx, u):
-    st, d = await ctx.get_json(f"https://mastodon.social/api/v1/accounts/lookup?acct={u}")
+    st, d = await _profile_json(ctx, f"https://mastodon.social/api/v1/accounts/lookup?acct={u}")
+    if st == 404 and isinstance(d, dict) and d.get("error") == "Record not found":
+        return "missing"
     if st != 200 or not isinstance(d, dict) or not d.get("url"):
         return None
     fields = {f["name"]: _txt(f.get("value")) for f in d.get("fields") or []}
@@ -237,10 +287,12 @@ async def p_mastodon(ctx, u):
 
 async def p_telegram(ctx, u):
     if not re.match(r"^[A-Za-z][A-Za-z0-9_]{4,31}$", u):
-        return None
+        return "invalid"
     r = await ctx.http.get(f"https://t.me/{u}")
+    _require_profile_response(r)
     html = r.text
-    if r.status_code != 200 or "tgme_page_title" not in html:
+    if (r.status_code != 200 or "tgme_page_title" not in html
+            or r.url.host != "t.me" or r.url.path.strip("/").casefold() != u.casefold()):
         return None
     title = re.search(r'<div class="tgme_page_title"[^>]*>\s*<span[^>]*>(.*?)</span>', html, re.S)
     desc = re.search(r'<div class="tgme_page_description[^"]*"[^>]*>(.*?)</div>', html, re.S)
@@ -282,8 +334,17 @@ async def p_telegram(ctx, u):
 
 async def p_twitter(ctx, u):
     if not re.match(r"^[A-Za-z0-9_]{1,15}$", u):
-        return None
-    st, d = await ctx.get_json(f"https://api.fxtwitter.com/{u}")
+        return "invalid"
+    st, d = await _profile_json(ctx, f"https://api.fxtwitter.com/{u}")
+    if st == 404 and isinstance(d, dict) and d.get("message") == "User not found":
+        page = await ctx.http.get(f"https://x.com/{u}")
+        _require_profile_response(page)
+        missing_titles = ("<title>User Profile Not Found - X | 404 Error</title>",
+                          "<title>Perfil de usuario no encontrado: X | Error 404</title>")
+        if (page.status_code == 404 and page.url.host == "x.com"
+                and page.url.path.strip("/").casefold() == u.casefold()
+                and any(title in page.text for title in missing_titles)):
+            return "missing"
     user = (d or {}).get("user") if isinstance(d, dict) else None
     if st != 200 or not user:
         return None
@@ -296,7 +357,7 @@ async def p_twitter(ctx, u):
     site = site.get("url") if isinstance(site, dict) else site
     return {
         "platform": "X/Twitter",
-        "user": user.get("screen_name") or u,
+        "user": user.get("screen_name"),
         "url": user.get("url") or f"https://x.com/{u}",
         "attrs": {
             "Nombre": user.get("name"),
@@ -328,9 +389,9 @@ def _sleep_window(hours: Counter) -> str | None:
 
 async def p_reddit(ctx, u):
     if not re.match(r"^[A-Za-z0-9_\-]{3,20}$", u):
-        return None
+        return "invalid"
     base = "https://arctic-shift.photon-reddit.com/api"
-    st, d = await ctx.get_json(f"{base}/users/search", params={"author": u, "limit": 1})
+    st, d = await _profile_json(ctx, f"{base}/users/search", params={"author": u, "limit": 1})
     rows = (d or {}).get("data") if isinstance(d, dict) else None
     if st != 200 or not rows or (rows[0].get("author") or "").lower() != u.lower():
         return None
@@ -367,10 +428,13 @@ async def p_reddit(ctx, u):
 
 async def p_youtube(ctx, u):
     if not re.match(r"^[A-Za-z0-9_.\-]{3,30}$", u):
-        return None
+        return "invalid"
     r = await ctx.http.get(f"https://www.youtube.com/@{u}", headers={"Cookie": "CONSENT=YES+1; SOCS=CAI"})
+    _require_profile_response(r)
     marker = '"channelMetadataRenderer":'
     i = r.text.find(marker)
+    if r.status_code == 404 and r.url.host == "www.youtube.com" and r.url.path.lower() == f"/@{u.lower()}":
+        return "missing"
     if r.status_code != 200 or i < 0:
         return None
     try:
@@ -381,8 +445,8 @@ async def p_youtube(ctx, u):
     thumbs = (meta.get("avatar") or {}).get("thumbnails") or []
     return {
         "platform": "YouTube",
-        "user": u,
-        "url": meta.get("vanityChannelUrl") or f"https://www.youtube.com/@{u}",
+        "user": (meta.get("vanityChannelUrl") or str(r.url)).rstrip("/").rsplit("/@", 1)[-1],
+        "url": meta.get("vanityChannelUrl") or str(r.url),
         "attrs": {
             "Nombre": meta.get("title"),
             "Bio": meta.get("description"),
@@ -396,12 +460,17 @@ async def p_youtube(ctx, u):
 
 async def p_twitch(ctx, u):
     if not re.match(r"^[A-Za-z0-9_]{3,25}$", u):
-        return None
+        return "invalid"
     q = ("query($l:String!){user(login:$l){login displayName description createdAt profileImageURL(width:300) "
          "followers{totalCount} lastBroadcast{startedAt title}}}")
     r = await ctx.http.post("https://gql.twitch.tv/gql", headers={"Client-Id": "kimne78kx3ncx6brgo4mv6wki5h1ko"},
                             json={"query": q, "variables": {"l": u.lower()}})
-    user = ((r.json() if r.status_code == 200 else {}).get("data") or {}).get("user")
+    _require_profile_response(r)
+    payload = r.json() if r.status_code == 200 else {}
+    data = payload.get("data") or {}
+    if "user" in data and data["user"] is None and not payload.get("errors"):
+        return "missing"
+    user = data.get("user")
     if not user:
         return None
     lb = user.get("lastBroadcast") or {}
@@ -422,22 +491,45 @@ async def p_twitch(ctx, u):
     }
 
 
-IG_META = re.compile(r'<meta property="og:(title|description|image)" content="([^"]*)"')
+class _ProfileMeta(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.values = {}
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "meta":
+            fields = dict(attrs)
+            key = fields.get("property")
+            if key in ("og:title", "og:description", "og:image", "profile:username") and fields.get("content"):
+                self.values[key] = fields["content"]
+
+    def matches(self, username):
+        declared = self.values.get("profile:username")
+        if declared:
+            return declared.strip().lstrip("@").casefold() == username.casefold()
+        match = re.search(r"(?:^|\()@([\w.-]+)(?:\)|\s|$)", self.values.get("og:title", ""))
+        return bool(match and match[1].casefold() == username.casefold())
+
+
 IG_COUNTS = re.compile(r"^([\d.,]+[KMB]?) Followers, ([\d.,]+[KMB]?) Following, ([\d.,]+[KMB]?) Posts")
 
 
 async def _instagram_preview(ctx, u):
-    """La API limita por IP muy rápido; la vista previa para enlaces (la que leen Facebook o WhatsApp) sigue respondiendo."""
-    r = await ctx.http.get(f"https://www.instagram.com/{u}/", headers={"User-Agent": "facebookexternalhit/1.1"})
-    page = re.search(r'"pageID":"(\w+)"', r.text) if r.status_code == 200 else None
-    if page and page.group(1) == "httpErrorPage":
-        return None
-    meta = {k: html.unescape(v) for k, v in IG_META.findall(r.text)}
-    if not page or page.group(1) != "profilePage" or "title" not in meta:
+    r = await ctx.http.get(f"https://www.instagram.com/{u}/", headers={"User-Agent": "OsintHunter/1.1"})
+    _require_profile_response(r)
+    if r.url.host not in ("www.instagram.com", "instagram.com") or r.url.path.strip("/").casefold() != u.casefold():
         raise Blocked("Instagram")
-    m = re.match(r"^(.*?)\s*\(@([A-Za-z0-9_.]+)\)", meta["title"])
-    name, user = (m.group(1).strip(), m.group(2)) if m else (None, u)
-    counts = IG_COUNTS.match(meta.get("description", ""))
+    if r.status_code != 200:
+        raise Blocked("Instagram")
+    tags = _ProfileMeta()
+    tags.feed(r.text)
+    meta = tags.values
+    match = re.search(r"(?:^|\()@([A-Za-z0-9_.]+)(?:\)|\s|$)", meta.get("og:title", ""))
+    if not tags.matches(u):
+        raise Blocked("Instagram")
+    user = u
+    name = meta["og:title"][:match.start()].strip() if match else None
+    counts = IG_COUNTS.match(meta.get("og:description", ""))
     pid = re.search(r'"profile_id":"(\d+)"', r.text)
     return {
         "platform": "Instagram",
@@ -450,7 +542,7 @@ async def _instagram_preview(ctx, u):
             "Publicaciones": counts and counts.group(3),
             "ID de Instagram": pid and pid.group(1),
             "Nota": "Datos de la vista previa pública (Instagram limitó su API): sin bio ni enlaces",
-            "_avatar": meta.get("image"),
+            "_avatar": meta.get("og:image"),
         },
         "name": name,
     }
@@ -471,17 +563,19 @@ async def _paced(platform: str, gap: float) -> None:
 
 async def p_instagram(ctx, u):
     if not re.match(r"^[A-Za-z0-9_.]{1,30}$", u):
-        return None
+        return "invalid"
     await _paced("Instagram", 1.5)
     r = await ctx.http.get(f"https://i.instagram.com/api/v1/users/web_profile_info/?username={u}",
                            headers={"x-ig-app-id": "936619743392459"})
-    if r.status_code == 404:
-        return None
-    if r.status_code != 200:
+    _require_profile_response(r)
+    try:
+        payload = r.json() if r.status_code == 200 else None
+    except ValueError:
+        payload = None
+    data = payload.get("data") if isinstance(payload, dict) else None
+    user = data.get("user") if isinstance(data, dict) else None
+    if not isinstance(user, dict) or str(user.get("username", "")).casefold() != u.casefold():
         return await _instagram_preview(ctx, u)
-    user = ((r.json() or {}).get("data") or {}).get("user")
-    if not user:
-        return None
     links = [l.get("url") for l in user.get("bio_links") or [] if l.get("url")] + [user.get("external_url")]
     return {
         "platform": "Instagram",
@@ -506,13 +600,10 @@ async def p_instagram(ctx, u):
     }
 
 
-MOBILE_UA = ("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 "
-             "(KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1")
-
-
 async def _tiktok_oembed(ctx, u):
     """Respaldo: el servicio de incrustación sólo dice si el perfil existe y su nombre visible."""
     r = await ctx.http.get("https://www.tiktok.com/oembed", params={"url": f"https://www.tiktok.com/@{u}"})
+    _require_profile_response(r)
     if r.status_code == 400:
         return None
     try:
@@ -521,7 +612,9 @@ async def _tiktok_oembed(ctx, u):
         d = None
     if not isinstance(d, dict) or not d.get("author_url"):
         raise Blocked("TikTok")
-    user = d["author_url"].rstrip("/").rsplit("@", 1)[-1] or u
+    user = d["author_url"].rstrip("/").rsplit("@", 1)[-1]
+    if user.casefold() != u.casefold():
+        return None
     return {
         "platform": "TikTok",
         "user": user,
@@ -533,10 +626,14 @@ async def _tiktok_oembed(ctx, u):
 
 async def p_tiktok(ctx, u):
     if not re.match(r"^[A-Za-z0-9_.]{2,24}$", u):
-        return None
+        return "invalid"
     await _paced("TikTok", 1.0)
-    # a un navegador de escritorio le sale el muro anti-bots; la versión móvil trae los datos del perfil
-    r = await ctx.http.get(f"https://www.tiktok.com/@{u}", headers={"User-Agent": MOBILE_UA})
+    r = await ctx.http.get(f"https://www.tiktok.com/@{u}", headers={"User-Agent": "OSINTHunter/1.1"})
+    _require_profile_response(r)
+    if "slardarwaf" in r.text.lower():
+        raise AccessRestricted("TikTok")
+    if r.url.host != "www.tiktok.com" or r.url.path.strip("/").casefold() != f"@{u}".casefold():
+        raise Blocked("TikTok")
     m = re.search(r'<script id="__UNIVERSAL_DATA_FOR_REHYDRATION__"[^>]*>(.*?)</script>', r.text, re.S)
     detail = None
     if m:
@@ -549,6 +646,8 @@ async def p_tiktok(ctx, u):
     if detail.get("statusCode") != 0:
         return None
     user = (detail.get("userInfo") or {}).get("user") or {}
+    if str(user.get("uniqueId", "")).casefold() != u.casefold():
+        return None
     stats = (detail.get("userInfo") or {}).get("stats") or {}
     return {
         "platform": "TikTok",
@@ -573,7 +672,9 @@ async def p_tiktok(ctx, u):
 
 
 async def p_chesscom(ctx, u):
-    st, d = await ctx.get_json(f"https://api.chess.com/pub/player/{u.lower()}")
+    st, d = await _profile_json(ctx, f"https://api.chess.com/pub/player/{u.lower()}")
+    if st == 404 and isinstance(d, dict) and str(d.get("message")).casefold() == f'User "{u}" not found.'.casefold():
+        return "missing"
     if st != 200 or not isinstance(d, dict) or not d.get("username"):
         return None
     return {
@@ -594,7 +695,9 @@ async def p_chesscom(ctx, u):
 
 
 async def p_lichess(ctx, u):
-    st, d = await ctx.get_json(f"https://lichess.org/api/user/{u}")
+    st, d = await _profile_json(ctx, f"https://lichess.org/api/user/{u}")
+    if st == 404 and isinstance(d, dict) and d.get("error") == "Not found":
+        return "missing"
     if st != 200 or not isinstance(d, dict) or not d.get("username") or d.get("disabled"):
         return None
     prof = d.get("profile") or {}
@@ -612,8 +715,10 @@ async def p_lichess(ctx, u):
 
 
 async def p_duolingo(ctx, u):
-    st, d = await ctx.get_json(f"https://www.duolingo.com/2017-06-30/users?username={u}")
+    st, d = await _profile_json(ctx, f"https://www.duolingo.com/2017-06-30/users?username={u}")
     users = (d or {}).get("users") if isinstance(d, dict) else None
+    if st == 200 and users == []:
+        return "missing"
     match = [x for x in users or [] if (x.get("username") or "").lower() == u.lower()]
     if st != 200 or not match:
         return None
@@ -640,7 +745,10 @@ async def p_roblox(ctx, u):
     r = await ctx.http.post(
         "https://users.roblox.com/v1/usernames/users", json={"usernames": [u], "excludeBannedUsers": False}
     )
+    _require_profile_response(r)
     data = (r.json() or {}).get("data") if r.status_code == 200 else None
+    if data == []:
+        return "missing"
     if not data:
         return None
     uid = data[0]["id"]
@@ -657,7 +765,10 @@ async def p_roblox(ctx, u):
 
 
 async def p_minecraft(ctx, u):
-    st, d = await ctx.get_json(f"https://api.mojang.com/users/profiles/minecraft/{u}")
+    st, d = await _profile_json(ctx, f"https://api.mojang.com/users/profiles/minecraft/{u}")
+    if (st == 404 and isinstance(d, dict) and d.get("path") == f"/users/profiles/minecraft/{u}"
+            and d.get("errorMessage") == f"Couldn't find any profile with name {u}"):
+        return "missing"
     if st != 200 or not isinstance(d, dict) or not d.get("id"):
         return None
     return {
@@ -670,16 +781,22 @@ async def p_minecraft(ctx, u):
 
 async def p_steam(ctx, u):
     r = await ctx.http.get(f"https://steamcommunity.com/id/{u}/?xml=1")
-    if r.status_code != 200 or "<steamID64>" not in r.text:
+    _require_profile_response(r)
+    if r.status_code != 200:
         return None
     try:
         root = ET.fromstring(r.text)
     except ET.ParseError:
         return None
+    if (root.tag == "response" and root.findtext("error", "").strip() == "The specified profile could not be found."
+            and r.url.host == "steamcommunity.com" and r.url.path.strip("/").casefold() == f"id/{u}".casefold()):
+        return "missing"
+    if root.tag != "profile" or not root.findtext("steamID64"):
+        return None
     g = lambda tag: (root.findtext(tag) or "").strip() or None  # noqa: E731
     return {
         "platform": "Steam",
-        "user": u,
+        "user": g("customURL"),
         "url": f"https://steamcommunity.com/id/{u}",
         "attrs": {
             "Nombre visible": g("steamID"),
@@ -696,7 +813,9 @@ async def p_steam(ctx, u):
 
 
 async def p_devto(ctx, u):
-    st, d = await ctx.get_json(f"https://dev.to/api/users/by_username?url={u}")
+    st, d = await _profile_json(ctx, f"https://dev.to/api/users/by_username?url={u}")
+    if st == 404 and isinstance(d, dict) and d.get("error") == "not found":
+        return "missing"
     if st != 200 or not isinstance(d, dict) or not d.get("username"):
         return None
     return {
@@ -713,7 +832,9 @@ async def p_devto(ctx, u):
 
 
 async def p_dockerhub(ctx, u):
-    st, d = await ctx.get_json(f"https://hub.docker.com/v2/users/{u}/")
+    st, d = await _profile_json(ctx, f"https://hub.docker.com/v2/users/{u}/")
+    if st == 404 and isinstance(d, dict) and d.get("message") == "User not found":
+        return "missing"
     if st != 200 or not isinstance(d, dict) or not d.get("username"):
         return None
     return {
@@ -729,8 +850,18 @@ async def p_dockerhub(ctx, u):
 
 
 async def p_lobsters(ctx, u):
-    st, d = await ctx.get_json(f"https://lobste.rs/~{u}.json")
-    if st != 200 or not isinstance(d, dict) or not d.get("username"):
+    r = await ctx.http.get(f"https://lobste.rs/~{u}.json")
+    _require_profile_response(r)
+    if (r.status_code == 404 and r.url.host == "lobste.rs" and r.url.path == f"/~{u}.json"
+            and "<title>User not found | Lobsters</title>" in r.text):
+        return "missing"
+    if r.status_code != 200:
+        return None
+    try:
+        d = r.json()
+    except ValueError:
+        return None
+    if not isinstance(d, dict) or not d.get("username"):
         return None
     avatar = d.get("avatar_url")
     return {
@@ -746,12 +877,14 @@ async def p_lobsters(ctx, u):
 
 
 async def p_stackoverflow(ctx, u):
-    st, d = await ctx.get_json(
+    st, d = await _profile_json(ctx,
         "https://api.stackexchange.com/2.3/users",
         params={"inname": u, "site": "stackoverflow", "pagesize": 30, "order": "desc", "sort": "reputation"},
     )
     if st != 200 or not isinstance(d, dict):
         return None
+    if d.get("items") == [] and d.get("has_more") is False:
+        return "missing"
     exact = [x for x in d.get("items") or [] if (x.get("display_name") or "").lower() == u.lower()]
     if not exact:
         return None
@@ -832,6 +965,40 @@ def add_profile(ctx, res: dict, parent: str | None = None) -> str | None:
     return acc
 
 
+MANUAL_PROFILE_PLATFORMS = ("Instagram", "TikTok", "X/Twitter", "Reddit", "YouTube", "Twitch")
+
+
+async def _check_profile(ctx, platform: str, username: str):
+    try:
+        result = await PROFILE_CHECKS[platform](ctx, username)
+    except AccessRestricted:
+        return "blocked", None
+    except Blocked:
+        return "ambiguous", None
+    except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError):
+        return "error", None
+    if isinstance(result, dict):
+        expected = username.casefold()
+        if platform == "Bluesky" and "." not in expected:
+            expected += ".bsky.social"
+        if str(result.get("user") or "").casefold() != expected:
+            return "ambiguous", None
+        return "found", result
+    if result in ("missing", "invalid"):
+        return result, None
+    return "ambiguous", None
+
+
+async def _check_profiles(ctx, platforms, username):
+    slots = asyncio.Semaphore(5)
+
+    async def one(platform):
+        async with slots:
+            return await _check_profile(ctx, platform, username)
+
+    return await asyncio.gather(*(one(platform) for platform in platforms), return_exceptions=True)
+
+
 @register
 class UsernameProfiles(Module):
     name = "username_profiles"
@@ -840,22 +1007,25 @@ class UsernameProfiles(Module):
     inputs = ("username",)
     optional_keys = ("github",)
     sources = tuple(PROFILE_CHECKS)
-    timeout = 60
+    timeout = 180
 
     async def run(self, ctx):
         u = ctx.value
-        results = await asyncio.gather(*(f(ctx, u) for f in PROFILE_CHECKS.values()), return_exceptions=True)
+        results = await _check_profiles(ctx, PROFILE_CHECKS, u)
         found, blocked = [], []
-        for res in results:
-            if isinstance(res, dict):
-                add_profile(ctx, res)
-                found.append(res["platform"])
-            elif isinstance(res, Blocked):
-                blocked.append(str(res))
-        ctx.enrich({"_bloq_perfiles": blocked}, replace=True)
+        outcomes = {}
+        for platform, result in zip(PROFILE_CHECKS, results):
+            state, profile = result if isinstance(result, tuple) else ("error", None)
+            outcomes[platform] = state
+            if profile:
+                add_profile(ctx, profile)
+                found.append(platform)
+            elif state in ("error", "ambiguous", "blocked") and platform in MANUAL_PROFILE_PLATFORMS:
+                blocked.append(platform)
+        ctx.enrich({"_bloq_perfiles": blocked, "_estado_perfiles": outcomes, "_version_perfiles": 2}, replace=True)
         msg = f"Encontrado en {len(found)} de {len(PROFILE_CHECKS)}: {', '.join(found)}" if found else "Sin perfiles"
         if blocked:
-            msg += f" · no se pudo comprobar (limitado): {', '.join(blocked)}"
+            msg += f" · no se pudo comprobar: {', '.join(blocked)}"
         ctx.message = msg
 
 
@@ -872,6 +1042,18 @@ WAF_MARKERS = (
     "_cf_chl_opt",
     "cf-browser-verification",
 )
+CHALLENGE_TITLE = re.compile(
+    r"<title\b[^>]*>\s*(?:Just a moment(?:\.{3}|…)?|Access denied|Client Challenge|"
+    r"Attention Required!\s*\|\s*Cloudflare|Verify you are human|Security Checkpoint)\s*</title>",
+    re.I,
+)
+# Correcciones a reglas remotas que sólo se aplican si el catálogo incluye el sitio.
+SITE_RULE_UPDATES = {
+    "WordPress": {"errorUrl": "https://wordpress.com/typo/?subdomain={}"},
+    "DeviantArt": {"errorType": "status_code"},  # El texto de error también se incluye en el JS de perfiles reales.
+    "Dribbble": {"username_claimed": "dribbble"},
+    "Bitwarden Forum": {"username_claimed": "system"},
+}
 _sites_cache: tuple[float, dict] | None = None
 
 
@@ -896,7 +1078,15 @@ async def load_sites(http: httpx.AsyncClient) -> dict:
                 sites.update({k: v for k, v in data.items() if not k.startswith("$") and isinstance(v, dict) and "url" in v})
             except ValueError:
                 pass
-    sites.update(json.loads((RESOURCES_DIR / "sites.json").read_text(encoding="utf-8")))
+    local = json.loads((RESOURCES_DIR / "sites.json").read_text(encoding="utf-8"))
+    for name, site in local.items():
+        reference = sites.get(name, {}).get("username_claimed")
+        if reference:
+            site.setdefault("username_claimed", reference)
+        sites[name] = site
+    for name, fields in SITE_RULE_UPDATES.items():
+        if name in sites:
+            sites[name].update(fields)
     _sites_cache = (time.time(), sites)
     return sites
 
@@ -915,6 +1105,8 @@ async def check_site(http: httpx.AsyncClient, site: dict, username: str, timeout
                 return "invalid"
         except re.error:
             pass
+    if site.get("manualOnly"):
+        return "manual"
     probe = (site.get("urlProbe") or site["url"]).replace("{}", username)
     payload = site.get("request_payload")
     if payload is not None:
@@ -922,27 +1114,52 @@ async def check_site(http: httpx.AsyncClient, site: dict, username: str, timeout
     types = _as_list(site.get("errorType"))
     method = (site.get("request_method") or "GET").upper()
     try:
+        headers = {k: v for k, v in (site.get("headers") or {}).items() if k.lower() != "cookie"}
         r = await http.request(
-            method, probe, json=payload, headers=site.get("headers") or None, timeout=timeout,
+            method, probe, json=payload, headers=headers or None, timeout=timeout,
             follow_redirects="response_url" not in types,
         )
+    except (httpx.ConnectTimeout, httpx.PoolTimeout):
+        return "timeout"
     except (httpx.HTTPError, ValueError):
         return "error"
     text = r.text if len(r.content) < 3_000_000 else r.text[:3_000_000]
-    if r.status_code == 429 or any(m in text for m in WAF_MARKERS):
+    status = r.status_code
+    if _access_restricted(r, text):
         return "blocked"
-    for t in types:
-        if t == "message":
-            if any(m and m in text for m in _as_list(site.get("errorMsg"))):
-                return "missing"
-        elif t == "status_code":
-            codes = _as_list(site.get("errorCode"))
-            if r.status_code in codes or not 200 <= r.status_code < 300:
-                return "missing"
-        elif t == "response_url":
-            if not 200 <= r.status_code < 300:
-                return "missing"
-    return "found"
+    if status >= 500:
+        return "error"
+    try:
+        destination = r.url.join(r.headers["location"]) if r.is_redirect and "location" in r.headers else r.url
+    except httpx.InvalidURL:
+        return "error"
+    if r.history or r.is_redirect:
+        auth_paths = {"login", "signin", "authwall", "checkpoint"}
+        if auth_paths.intersection(destination.path.lower().split("/")):
+            return "blocked"
+    if status in (404, 410) or status in _as_list(site.get("errorCode")):
+        return "missing"
+    if status in (202, 204, 205):
+        return "ambiguous"
+    message_missing = "message" in types and any(m and m in text for m in _as_list(site.get("errorMsg")))
+    if "profile_metadata" in types or (message_missing and probe == site["url"].replace("{}", username)):
+        expected = httpx.URL(site["url"].replace("{}", username))
+        if (status == 200 and expected.host.removeprefix("www.") == r.url.host.removeprefix("www.")
+                and expected.path.rstrip("/") == r.url.path.rstrip("/") and expected.query == r.url.query):
+            tags = _ProfileMeta()
+            tags.feed(text)
+            if tags.matches(username):
+                return "found"
+        if "profile_metadata" in types:
+            return "ambiguous"
+    if message_missing:
+        return "missing"
+    if r.is_redirect and "response_url" in types and site.get("errorUrl"):
+        if str(destination).rstrip("/") == site["errorUrl"].replace("{}", username).rstrip("/"):
+            return "missing"
+    if 200 <= status < 300 and types:
+        return "found"
+    return "error"
 
 
 def _random_username(site: dict) -> str | None:
@@ -967,19 +1184,52 @@ def sweep_targets(sites: dict) -> dict:
 
 async def sweep_sites(ctx, sites: dict, u: str, concurrency: int, timeout: float, pause: float = 0) -> dict:
     """Comprueba el usuario en cada sitio; lo que no se pudo comprobar queda en stats["pending"] (sitio → URL)."""
-    sem = asyncio.Semaphore(concurrency)
-    stats = {"found": 0, "blocked": 0, "error": 0, "false_positive": 0, "pending": {}}
+    retry = {}
+    stats = {"found": 0, "blocked": 0, "error": 0, "false_positive": 0, "pending": {}, "outcomes": {}}
 
-    async def one(name, site):
-        async with sem:
+    async def one(name, site, slots, last_pass):
+        async with slots:
             if pause:
                 await asyncio.sleep(pause)
             res = await check_site(ctx.http, site, u, timeout)
+            if res == "timeout":
+                if not last_pass:
+                    retry[name] = site
+                    return
+                res = "error"
             url = site["url"].replace("{}", u)
+            control_site = site
+            if (res in ("missing", "error") and "{}" in site["url"]
+                    and site.get("urlProbe") and site["urlProbe"] != site["url"]):
+                public = {"url": site["url"], "errorType": "profile_metadata"}
+                if await check_site(ctx.http, public, u, timeout) == "found":
+                    res = "found"
+                    control_site = public
+            if res == "missing":
+                reference = site.get("username_claimed")
+                if not isinstance(reference, str) or reference.casefold() == u.casefold():
+                    res = "ambiguous"
+                else:
+                    check = await check_site(ctx.http, site, reference, timeout)
+                    if check == "timeout" and not last_pass:
+                        retry[name] = site
+                        return
+                    if check != "found":
+                        res = "ambiguous"
+            if "{}" not in site["url"] and res == "found":
+                res = "ambiguous"
             if res == "found":
                 fake = _random_username(site)
-                if fake and await check_site(ctx.http, site, fake, timeout) == "found":
-                    stats["false_positive"] += 1
+                control = await check_site(ctx.http, control_site, fake, timeout) if fake else "invalid"
+                if control == "timeout" and not last_pass:
+                    retry[name] = site
+                    return
+                if control != "missing":
+                    if control == "found":
+                        stats["false_positive"] += 1
+                    elif "{}" in site["url"]:
+                        stats["pending"][name] = url
+                    stats["outcomes"][name] = "ambiguous"
                     return
                 stats["found"] += 1
                 ctx.add(
@@ -988,11 +1238,18 @@ async def sweep_sites(ctx, sites: dict, u: str, concurrency: int, timeout: float
                      "Verificación": "Existe (comprobado contra usuario inventado)"},
                     rel="cuenta", pivot=False,
                 )
-            elif res in ("blocked", "error"):
-                stats[res] += 1
-                stats["pending"][name] = url
+            elif res in ("blocked", "error", "manual", "ambiguous"):
+                if res in ("blocked", "error"):
+                    stats[res] += 1
+                if "{}" in site["url"]:
+                    stats["pending"][name] = url
+            stats["outcomes"][name] = res
 
-    await asyncio.gather(*(one(n, s) for n, s in sites.items()))
+    slots = asyncio.Semaphore(concurrency)
+    await asyncio.gather(*(one(n, s, slots, False) for n, s in sites.items()))
+    if retry:
+        slots = asyncio.Semaphore(min(5, concurrency))
+        await asyncio.gather(*(one(n, s, slots, True) for n, s in retry.items()))
     return stats
 
 
@@ -1003,7 +1260,7 @@ class UsernameSweep(Module):
     description = "Comprueba si el usuario existe en cientos de webs y descarta falsos positivos repitiendo la prueba con un usuario inventado."
     inputs = ("username",)
     sources = ("Base de sitios de Sherlock", "Lista propia")
-    timeout = 300
+    timeout = 600
 
     async def run(self, ctx):
         u = ctx.value
@@ -1011,19 +1268,19 @@ class UsernameSweep(Module):
             raise Skip("El usuario contiene caracteres que las webs no aceptan")
         selected = sweep_targets(await load_sites(ctx.http))
         stats = await sweep_sites(ctx, selected, u, 48, float(settings.get("username_timeout", 15)))
-        ctx.enrich({"_bloq_sitios": stats["pending"]}, replace=True)
+        ctx.enrich({"_bloq_sitios": stats["pending"], "_estado_barrido": stats["outcomes"], "_version_barrido": 2}, replace=True)
+        tested = sum(state not in ("manual", "invalid") for state in stats["outcomes"].values())
         ctx.message = (
-            f"{stats['found']} perfiles en {len(selected)} sitios · {stats['false_positive']} falsos positivos descartados"
-            f" · {stats['blocked']} bloqueados · {stats['error']} sin respuesta"
+            f"{stats['found']} perfiles en {tested} sitios · {stats['false_positive']} falsos positivos descartados"
+            f" · {stats['blocked']} bloqueados · {stats['error']} sin respuesta verificable"
         )
 
 
 @register
 class RetryBlocked(Module):
     name = "retry_blocked"
-    title = "Reintentar lo bloqueado"
-    description = ("Vuelve a probar, más despacio y en varias rondas, las redes y sitios que limitaron o bloquearon la "
-                   "búsqueda. Lo que siga bloqueado (protecciones anti-bots) queda en una lista para que lo abras tú.")
+    title = "Reintentar comprobaciones pendientes"
+    description = "Vuelve a probar las comprobaciones automáticas pendientes. Los sitios sin verificar siguen en la lista de revisión manual."
     inputs = ("username",)
     sources = ("Perfiles con datos", "Barrido de usuario (400+ sitios)")
     timeout = 300
@@ -1036,40 +1293,55 @@ class RetryBlocked(Module):
         # sin registro de lo bloqueado (casos analizados con versiones anteriores) se repite todo
 
         async def profiles():
+            outcomes = dict(a.get("_estado_perfiles") or {})
             pending = [p for p in (a["_bloq_perfiles"] if "_bloq_perfiles" in a else PROFILE_CHECKS) if p in PROFILE_CHECKS]
             for wait in (0, 8, 20):
                 if not pending:
                     break
                 await asyncio.sleep(wait)
-                res = await asyncio.gather(*(PROFILE_CHECKS[p](ctx, u) for p in pending), return_exceptions=True)
+                res = await _check_profiles(ctx, pending, u)
                 still = []
-                for p, r in zip(pending, res):
-                    if isinstance(r, dict):
-                        add_profile(ctx, r)
-                    elif isinstance(r, Blocked):
-                        still.append(p)
+                for platform, result in zip(pending, res):
+                    state, profile = result if isinstance(result, tuple) else ("error", None)
+                    outcomes[platform] = state
+                    if profile:
+                        add_profile(ctx, profile)
+                    elif state in ("error", "ambiguous", "blocked") and platform in MANUAL_PROFILE_PLATFORMS:
+                        still.append(platform)
                 pending = still
-            return pending
+            return pending, outcomes
 
         async def sites():
+            outcomes = dict(a.get("_estado_barrido") or {})
             if not re.match(r"^[\w.\-]{2,40}$", u, re.UNICODE):
-                return {}
+                return {}, outcomes
             every = sweep_targets(await load_sites(ctx.http))
-            if "_bloq_sitios" in a:
-                pending = {n: s for n, s in every.items() if n in a["_bloq_sitios"]}
-            else:
-                pending = {n: every[n] for n in (await sweep_sites(ctx, every, u, 48, 15))["pending"]}
+            pending = a.get("_bloq_sitios")
+            if pending is None:
+                first = await sweep_sites(ctx, every, u, 48, 15)
+                pending = first["pending"]
+                outcomes.update(first["outcomes"])
                 await asyncio.sleep(5)
-            return (await sweep_sites(ctx, pending, u, 6, 25, pause=0.3))["pending"] if pending else {}
+            retry = {n: s for n, s in every.items() if n in pending and not s.get("manualOnly")}
+            left = {n: url for n, url in pending.items() if n in every and every[n].get("manualOnly")}
+            if retry:
+                stats = await sweep_sites(ctx, retry, u, 6, 25, pause=0.3)
+                left.update(stats["pending"])
+                outcomes.update(stats["outcomes"])
+            return left, outcomes
 
-        left_profiles, left_sites = await asyncio.gather(profiles(), sites())
-        ctx.enrich({"_bloq_perfiles": left_profiles, "_bloq_sitios": left_sites}, replace=True)
+        (left_profiles, profile_outcomes), (left_sites, sweep_outcomes) = await asyncio.gather(profiles(), sites())
+        ctx.enrich({
+            "_bloq_perfiles": left_profiles, "_bloq_sitios": left_sites,
+            "_estado_perfiles": profile_outcomes, "_estado_barrido": sweep_outcomes, "_version_perfiles": 2,
+            "_version_barrido": 2,
+        }, replace=True)
         new = [x for x in ctx.job.created if x not in before and x.startswith("account:")]
         msg = [f"{len(new)} cuentas nuevas" if new else "Nada nuevo"]
         if left_profiles:
-            msg.append(f"siguen limitando: {', '.join(left_profiles)}")
+            msg.append(f"perfiles aún sin verificar: {', '.join(left_profiles)}")
         if left_sites:
-            msg.append(f"{len(left_sites)} sitios con protección anti-bots: revísalos a mano en el panel")
+            msg.append(f"{len(left_sites)} sitios sin verificar: revísalos a mano en el panel")
         ctx.message = " · ".join(msg)
 
 

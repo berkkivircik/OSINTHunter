@@ -1,39 +1,42 @@
 "use strict";
 
-// Traducción de la interfaz. El código y los módulos escriben en español; en inglés se traduce lo que se muestra
-// (texto del DOM, atributos, diálogos, etiquetas del grafo e informe) con el diccionario de i18n-en.js.
+// Los módulos escriben en español. El idioma seleccionado se aplica al mostrar los datos.
 const I18N = (() => {
-  const lang = localStorage.getItem("osint-lang") === "en" ? "en" : "es";
-  const locale = lang === "en" ? "en-US" : "es-CL";
+  const locales = { es: "es-CL", en: "en-US", tr: "tr-TR" };
+  const lang = [localStorage.getItem("osint-lang"), document.querySelector('meta[name="osint-lang"]')?.content]
+    .find((value) => Object.hasOwn(locales, value)) || "es";
+  const locale = locales[lang];
   const exact = new Map(), keys = new Map(), patterns = [];
   const missing = new Set();
   const SPANISH = /[áéíóúñ¿¡]|\b(de|del|los|las|una|con|sin|para|que|por|sus|nodos?|cuentas?|buscar|investigar|caso)\b/i;
+  const translatedAttributes = ["title", "placeholder", "aria-label", "alt"];
   const SKIP = "textarea, input, script, style, code, [data-notr], .det-title, .det-value, .leaflet-attribution-flag";
 
   const escRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  function compile(es, en) {
+  function compile(es, translated) {
     const parts = es.split("{}");
     const re = new RegExp("^" + parts.map(escRe).join("(.+?)") + "$", "s");
-    patterns.push({ re, en, lit: parts.reduce((n, p) => n + p.length, 0) });
+    patterns.push({ re, translated, lit: parts.reduce((n, p) => n + p.length, 0) });
   }
   function load(dict) {
-    for (const [es, en] of Object.entries(dict.text || {})) (es.includes("{}") ? compile(es, en) : exact.set(es, en));
-    for (const [es, en] of Object.entries(dict.keys || {})) keys.set(es, en);
+    for (const [es, translated] of Object.entries(dict.text || {})) (es.includes("{}") ? compile(es, translated) : exact.set(es, translated));
+    for (const [es, translated] of Object.entries(dict.keys || {})) keys.set(es, translated);
     patterns.sort((a, b) => b.lit - a.lit);
   }
 
   function lookup(s) {
     if (exact.has(s)) return exact.get(s);
     const low = s.charAt(0).toUpperCase() + s.slice(1);
-    if (low !== s && exact.has(low)) { const t = exact.get(low); return t.charAt(0).toLowerCase() + t.slice(1); }
+    if (low !== s && exact.has(low)) { const t = exact.get(low); return t.charAt(0).toLocaleLowerCase(locale) + t.slice(1); }
     if (keys.has(s)) return keys.get(s);
     return null;
   }
 
   function fill(p, m, depth) {
     let i = 1, partial = false;
-    const out = p.en.replace(/\{\}/g, () => {
-      const v = m[i++] ?? "";
+    // {} sigue el orden de origen; {1}, {2}, … permiten reordenar los argumentos.
+    const out = p.translated.replace(/\{(\d*)\}/g, (_, index) => {
+      const v = m[index ? Number(index) : i++] ?? "";
       const t = v.trim() && trCore(v.trim(), depth + 1);
       if (t == null && SPANISH.test(v)) partial = true;
       return t ?? v;
@@ -83,7 +86,7 @@ const I18N = (() => {
       if (SPANISH.test(core) && core.length < 400) missing.add(core);
       return s;
     }
-    return s.replace(core, out);
+    return s.replace(core, () => out);
   }
 
   /** Nombres de campos (la columna izquierda de las tablas de datos). */
@@ -104,7 +107,7 @@ const I18N = (() => {
       return;
     }
     if (node.nodeType !== 1 || node.closest("[data-notr]")) return;
-    for (const a of ["title", "placeholder", "aria-label"]) {
+    for (const a of translatedAttributes) {
       const v = node.getAttribute(a);
       if (v) { const t = tr(v); if (t !== v) node.setAttribute(a, t); }
     }
@@ -119,7 +122,7 @@ const I18N = (() => {
 
   function start() {
     if (lang === "es") return;
-    document.documentElement.lang = "en";
+    document.documentElement.lang = lang;
     document.title = tr(document.title);
     translateTree(document.body);
     new MutationObserver((muts) => {
@@ -132,7 +135,7 @@ const I18N = (() => {
         }
       }
     }).observe(document.body, { childList: true, subtree: true, characterData: true, attributes: true,
-      attributeFilter: ["title", "placeholder", "aria-label"] });
+      attributeFilter: translatedAttributes });
     const multi = (m) => String(m ?? "").split("\n").map((l) => tr(l)).join("\n");
     const p = window.prompt.bind(window), c = window.confirm.bind(window), a = window.alert.bind(window);
     window.prompt = (m, d) => p(multi(m), d);
@@ -144,24 +147,11 @@ const I18N = (() => {
   function translateHtml(html) {
     if (lang === "es") return html;
     const doc = new DOMParser().parseFromString(html, "text/html");
-    doc.documentElement.lang = "en";
-    doc.title = tr(doc.title);
+    doc.documentElement.lang = lang;
+    if (!doc.querySelector("title[data-notr]")) doc.title = tr(doc.title);
     translateTree(doc.body);
     return "<!doctype html>" + doc.documentElement.outerHTML;
   }
 
-  async function setLang(l) {
-    localStorage.setItem("osint-lang", l);
-    try {
-      const token = document.querySelector('meta[name="osint-token"]')?.content || "";
-      await fetch("/api/settings", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json", ...(token ? { "X-Osint-Token": token } : {}) },
-        body: JSON.stringify({ lang: l }),
-      });
-    } catch { /* el idioma de la IA se sincroniza la próxima vez */ }
-    location.reload();
-  }
-
-  return { lang, locale, load, tr, trKey, translateTree, translateHtml, start, setLang, missing };
+  return { lang, locale, load, tr, trKey, translateTree, translateHtml, start, missing };
 })();
